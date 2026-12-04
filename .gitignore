@@ -1,0 +1,34 @@
+# Generated / intermediate files (do not commit)
+
+# deploy output: contains subscription ID, resource IDs and the managed identity client ID
+infra/job.generated.yaml
+
+# execution-name scratch files from manual runs
+.fetch_exec
+.last_exec
+.vocal_exec
+
+# per-deployer resource-name suffix (local deployment state; committing it would make
+# other people's deployments collide with your globally-unique ACR/Storage names)
+.suffix
+
+# downloaded songs and temporary decode data
+output/
+*.wav
+rows.json
+
+# logs
+*.log
+deploy.log
+
+# Python
+__pycache__/
+*.pyc
+
+# local editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+.exp_exec
+.exp_exec_240

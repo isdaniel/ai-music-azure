@@ -1,0 +1,27 @@
+# ACE-Step v1.5 image for the A/B quality test (separate from the v1 images: different Python/torch/transformers pins).
+# Python 3.11 is required here because the project's prebuilt flash-attn wheel is cp311; flash-attn is only used when
+# the GPU supports it (T4/Turing does not) - the LM then runs on the PyTorch backend (see generate_v15.py).
+FROM python:3.11-slim
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        git build-essential curl ca-certificates libsndfile1 ffmpeg \
+    && rm -rf /var/lib/apt/lists/*
+RUN pip install --no-cache-dir uv
+
+# Pinned to a specific commit for reproducibility (supply-chain hygiene). Override with --build-arg ACESTEP_REF=<sha>.
+ARG ACESTEP_REF=ca1e85fe9430179831e6bc6be790c332190a3866
+WORKDIR /opt
+RUN git clone https://github.com/ace-step/ACE-Step-1.5.git acestep15 \
+    && cd acestep15 && git checkout "${ACESTEP_REF}" && git rev-parse HEAD > /opt/acestep15.commit
+WORKDIR /opt/acestep15
+# --frozen: install exactly what uv.lock says
+RUN uv sync --frozen \
+    && uv pip install --python .venv/bin/python azure-identity azure-storage-blob
+
+COPY generate_v15.py /app/generate_v15.py
+# Models are downloaded at runtime into /tmp (not baked into the image)
+ENV ACESTEP_PROJECT_ROOT=/opt/acestep15 \
+    ACESTEP_CHECKPOINTS_DIR=/tmp/checkpoints \
+    HF_HOME=/tmp/hf \
+    PYTHONUNBUFFERED=1
+ENTRYPOINT ["/opt/acestep15/.venv/bin/python", "/app/generate_v15.py"]

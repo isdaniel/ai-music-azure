@@ -1,0 +1,33 @@
+location: __LOC__
+identity:
+  type: UserAssigned
+  userAssignedIdentities:
+    "__ID_RES__": {}
+properties:
+  environmentId: __ENV__
+  workloadProfileName: __GPU__
+  configuration:
+    triggerType: Schedule
+    replicaTimeout: 1800
+    replicaRetryLimit: 0
+    scheduleTriggerConfig:
+      cronExpression: "__CRON__"
+      parallelism: 1
+      replicaCompletionCount: 1
+    registries:
+      - server: __ACR__.azurecr.io
+        identity: __ID_RES__
+  template:
+    containers:
+      - name: generator
+        image: __ACR__.azurecr.io/aimusic:v4
+        resources:
+          cpu: 8
+          memory: 56Gi
+        env:
+          - { name: MODE, value: instrumental }
+          - { name: PROMPT, value: "80s city pop, warm synths, summer night, 110 BPM" }
+          - { name: DURATION_SEC, value: "20" }
+          - { name: STORAGE_ACCOUNT, value: __SA__ }
+          - { name: CONTAINER, value: songs }
+          - { name: AZURE_CLIENT_ID, value: __ID_CLIENT__ }
