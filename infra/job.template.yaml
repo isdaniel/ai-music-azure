@@ -20,7 +20,7 @@ properties:
   template:
     containers:
       - name: generator
-        image: __ACR__.azurecr.io/aimusic:v4
+        image: __ACR__.azurecr.io/__IMG__
         resources:
           cpu: 8
           memory: 56Gi

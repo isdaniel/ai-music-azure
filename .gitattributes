@@ -1,0 +1,11 @@
+# Keep scripts LF everywhere (core.autocrlf=true on Windows would turn them into CRLF and break bash / Dockerfiles)
+* text=auto
+*.sh        text eol=lf
+*.py        text eol=lf
+*.ps1       text eol=lf
+*.yaml      text eol=lf
+*.yml       text eol=lf
+Dockerfile* text eol=lf
+*.md        text eol=lf
+*.wav       binary
+*.mp3       binary

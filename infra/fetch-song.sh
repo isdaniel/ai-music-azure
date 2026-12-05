@@ -9,11 +9,11 @@ ID_RES=$(az identity show -n $IDENTITY -g $RG --query id -o tsv); CID=$(az ident
 if ! az containerapp job show -n $FJOB -g $RG -o none 2>/dev/null; then
   az containerapp job create -n $FJOB -g $RG --environment $ENV_NAME --workload-profile-name Consumption \
     --trigger-type Manual --replica-timeout 900 --replica-retry-limit 0 --replica-completion-count 1 --parallelism 1 \
-    --image $ACR.azurecr.io/aimusic:v4 --cpu 1 --memory 2Gi \
+    --image $ACR.azurecr.io/$IMG_BASE --cpu 1 --memory 2Gi \
     --registry-server $ACR.azurecr.io --registry-identity "$ID_RES" --mi-user-assigned "$ID_RES" \
     --command python --args "fetch.py" "$BLOB" --env-vars STORAGE_ACCOUNT=$SA CONTAINER=songs AZURE_CLIENT_ID=$CID -o none 2>&1 | grep -v WARNING || true
 else
-  az containerapp job update -n $FJOB -g $RG --command python --args "fetch.py" "$BLOB" -o none 2>&1 | grep -v WARNING || true
+  az containerapp job update -n $FJOB -g $RG --image $ACR.azurecr.io/$IMG_BASE --command python --args "fetch.py" "$BLOB" -o none 2>&1 | grep -v WARNING || true
 fi
 EX=$(az containerapp job start -n $FJOB -g $RG --query name -o tsv 2>&1 | tail -1); echo "fetch execution: $EX"
 for i in $(seq 1 40); do

@@ -13,7 +13,7 @@ while getopts "m:p:l:f:d:s:o:n" o; do case $o in
   m) MODE=$OPTARG;; p) PROMPT=$OPTARG;; l) LY=$OPTARG;; d) DUR=$OPTARG;; s) SEED=$OPTARG;; o) OUT=$OPTARG;; n) FETCH=0;;
   f) LY=$(sed ':a;N;$!ba;s/\n/\n/g' "$OPTARG");; *) sed -n '2,11p' "$0"; exit 1;; esac; done
 [ -n "$PROMPT" ] || { echo "-p prompt is required"; sed -n '2,11p' "$0"; exit 1; }
-case $MODE in vocal) IMG=aimusic-vocal:v1;; instrumental) IMG=aimusic:v4;; *) echo "-m must be vocal|instrumental"; exit 1;; esac
+case $MODE in vocal) IMG=$IMG_VOCAL;; instrumental) IMG=$IMG_BASE;; *) echo "-m must be vocal|instrumental"; exit 1;; esac
 CID=$(az identity show -n $IDENTITY -g $RG --query clientId -o tsv)
 echo "mode=$MODE duration=${DUR}s image=$IMG"
 EX=$(az containerapp job start -n $JOB -g $RG --image $ACR.azurecr.io/$IMG --container-name generator --cpu 8 --memory 56Gi \

@@ -1,45 +1,62 @@
-"""ACE-Step v1.5 A/B runner. Runs several model/config variants with the SAME caption, lyrics and seed,
-uploads each result (16-bit stereo WAV) to Blob Storage via Managed Identity.
+"""ACE-Step v1.5 song generator (runs inside the GPU Container Apps job).
 
-Env vars:
-  PROMPT            caption (style description)            LYRICS        lyrics (use literal \\n for newlines)
-  DURATION_SEC      default 60                              SEED          default 42
-  V15_VARIANTS      comma list, default "turbo_nolm,turbo_lm,sft_nolm"
-                      turbo_nolm : DiT turbo, 8 steps, no LM  (closest to "just the model", no caption rewriting)
-                      turbo_lm   : DiT turbo + 5Hz LM planner (LM may expand caption / infer BPM, key, ...)
-                      sft_nolm   : DiT sft, 50 steps + CFG, no LM
-                      sft_lm     : DiT sft + LM
-                      turbo_pure / sft_pure : NO LM at all (use_cot_* off): the DiT gets exactly our caption/lyrics/BPM.
-                      NOTE: the *_nolm variants still run the LM's first stage (caption rewrite + BPM/key inference).
-  V15_SEEDS         comma list, e.g. "42,43,44": run every variant once per seed (default: just SEED)
-  V15_LM_MODEL      default acestep-5Hz-lm-1.7B             V15_LM_BACKEND  default "pt" (T4 has no flash-attn -> avoid vllm)
-  V15_QUANT         "" (default, none) | int8_weight_only    BPM           optional int
-  V15_DTYPE         "float32" (default) | "auto". T4/Turing (compute capability < 8) gets float16 from ACE-Step, which
-                    overflows to NaN latents (upstream issues #924/#927; the ACESTEP_DTYPE hint in the error text is NOT
-                    read by the code). "float32" converts DiT / text encoder / VAE after init to avoid that.
+Generates one or more songs and uploads them to Blob Storage with the job's Managed Identity. For every song it prints a
+machine-readable line that the client scripts parse:   SONG_DONE {"tag":..., "seed":..., "mp3":"<blob>", "wav":"<blob>", ...}
+
+Environment variables
+  PROMPT / LYRICS    caption (style description) and lyrics. Plain text (literal \\n = newline) or "b64:<base64 of UTF-8>"
+                     (the client always uses b64: so quotes, '&', '%', CJK text survive Windows cmd.exe quoting)
+  DURATION_SEC       default 60            V15_SEEDS     "42,43" (one song per seed) or SEED (single)
+  V15_VARIANTS       default "turbo_lm"; comma list of:
+                       turbo_lm   DiT turbo (8 steps) + 5Hz LM planner (LM expands the caption, infers BPM/key, writes audio codes)
+                       sft_lm     DiT sft (50 steps, CFG) + LM
+                       turbo_pure / sft_pure   NO LM at all: the DiT gets exactly our caption / lyrics / BPM
+                       turbo_nolm / sft_nolm   LM first stage still rewrites caption + infers BPM (kept for A/B tests)
+  BPM                optional int          V15_LANG      vocal language code, default "en" ("unknown" = auto-detect)
+  V15_INSTRUMENTAL   "1" = no vocals       V15_MP3       "1" (default) also upload a 192 kbps MP3 (small => fast download)
+  V15_PARTS          "1" (default) for songs > 90 s also upload 60 s WAV parts (lossless download is capped by log size)
+  V15_LM_MODEL       default acestep-5Hz-lm-1.7B           V15_LM_BACKEND default "pt" (T4 has no flash-attn -> avoid vllm)
+  V15_QUANT          "" (default) | int8_weight_only       V15_DTYPE      "float32" (default) | "auto"
+                     T4/Turing (compute capability < 8) gets float16 from ACE-Step, which overflows to NaN latents (upstream
+                     issues #924/#927; the ACESTEP_DTYPE hint in the error text is NOT read by the code). "float32" converts
+                     DiT / text encoder / VAE after init to avoid that.
   STORAGE_ACCOUNT, CONTAINER, AZURE_CLIENT_ID
 """
-import datetime, gc, io, json, os, sys, time, traceback
+import base64, datetime, gc, io, json, os, subprocess, sys, time, traceback
 
 import numpy as np
 import torch
 import scipy.io.wavfile as wavfile
 
-PROMPT = os.getenv("PROMPT", "soft, gentle, calm, mellow, acoustic guitar, piano, soft male vocal, ballad, slow tempo")
-LYRICS = os.getenv("LYRICS", "").replace("\\n", "\n").strip()
+
+def env_text(name, default=""):
+    v = os.getenv(name, default) or ""
+    if v.startswith("b64:"):
+        v = base64.b64decode(v[4:]).decode("utf-8")
+    else:
+        v = v.replace("\\n", "\n")
+    return v.strip()
+
+
+PROMPT = env_text("PROMPT", "soft, gentle, calm, mellow, acoustic guitar, piano, soft male vocal, ballad, slow tempo")
+LYRICS = env_text("LYRICS")
 DURATION = float(os.getenv("DURATION_SEC", "60"))
 SEED = int(os.getenv("SEED", "42"))
 BPM = int(os.environ["BPM"]) if os.getenv("BPM") else None
+LANG = os.getenv("V15_LANG") or "en"
+INSTRUMENTAL = os.getenv("V15_INSTRUMENTAL", "0") == "1"
+MAKE_MP3 = os.getenv("V15_MP3", "1") == "1"
+MAKE_PARTS = os.getenv("V15_PARTS", "1") == "1"
 LM_MODEL = os.getenv("V15_LM_MODEL", "acestep-5Hz-lm-1.7B")
 LM_BACKEND = os.getenv("V15_LM_BACKEND", "pt")
 QUANT = os.getenv("V15_QUANT") or None
 DTYPE = os.getenv("V15_DTYPE", "float32")
-VARIANTS = [v.strip() for v in os.getenv("V15_VARIANTS", "turbo_nolm,turbo_lm,sft_nolm").split(",") if v.strip()]
+VARIANTS = [v.strip() for v in os.getenv("V15_VARIANTS", "turbo_lm").split(",") if v.strip()]
 SEEDS = [int(x) for x in os.getenv("V15_SEEDS", "").split(",") if x.strip()] or [SEED]
 
 # turbo: guidance is baked into distillation (ignored), shift=3.0 recommended; sft/base use CFG ~7 and default shift 1.0
 # cot=True (default) lets the LM rewrite the caption and infer BPM/key/language even when thinking=False ("nolm" is NOT LM-free!).
-# The *_pure variants switch every LM step off, so the DiT receives exactly the caption/lyrics/BPM we pass (clean A/B).
+# The *_pure variants switch every LM step off, so the DiT receives exactly the caption/lyrics/BPM we pass.
 CONFIGS = {
     "turbo_nolm":  dict(dit="acestep-v15-turbo", thinking=False, steps=8, guidance=7.0, shift=3.0),
     "turbo_lm":    dict(dit="acestep-v15-turbo", thinking=True,  steps=8, guidance=7.0, shift=3.0),
@@ -59,15 +76,7 @@ def upload(name, data):
     from azure.storage.blob import BlobServiceClient
     cred = ManagedIdentityCredential(client_id=os.environ["AZURE_CLIENT_ID"])
     svc = BlobServiceClient(f"https://{os.environ['STORAGE_ACCOUNT']}.blob.core.windows.net", credential=cred)
-    svc.get_blob_client(os.getenv("CONTAINER", "songs"), name).upload_blob(data)
-
-
-def to_wav16(tensor, sr):
-    x = tensor.detach().cpu().float().numpy()          # [channels, samples]
-    x = np.clip(x.T, -1.0, 1.0)
-    buf = io.BytesIO()
-    wavfile.write(buf, sr, (x * 32767.0).astype(np.int16))
-    return buf.getvalue()
+    svc.get_blob_client(os.getenv("CONTAINER", "songs"), name).upload_blob(data, overwrite=True)
 
 
 def to_pcm16(tensor):
@@ -79,6 +88,17 @@ def pcm_to_wav(pcm, sr):
     buf = io.BytesIO()
     wavfile.write(buf, sr, pcm)
     return buf.getvalue()
+
+
+def pcm_to_mp3(pcm, sr, kbps=192):
+    """Encode with ffmpeg (installed in the image). A 4-minute song is ~5.5 MB as MP3 vs 46 MB as WAV."""
+    p = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", str(pcm.shape[1]), "-i", "pipe:0",
+         "-codec:a", "libmp3lame", "-b:a", f"{kbps}k", "-f", "mp3", "pipe:1"],
+        input=pcm.tobytes(), capture_output=True, timeout=900)
+    if p.returncode != 0 or not p.stdout:
+        raise RuntimeError("ffmpeg mp3 encode failed: " + p.stderr.decode("utf-8", "replace")[:400])
+    return p.stdout
 
 
 def mem_report(tag):
@@ -131,9 +151,13 @@ def main():
 
     root = str(get_project_root())
     ckpt = get_checkpoints_dir()
+    lyrics = "[Instrumental]" if INSTRUMENTAL else LYRICS
     log(f"cuda={torch.cuda.is_available()} device={torch.cuda.get_device_name(0) if torch.cuda.is_available() else '-'} "
         f"capability={torch.cuda.get_device_capability(0) if torch.cuda.is_available() else '-'}")
-    log(f"caption={PROMPT!r}\nlyrics_chars={len(LYRICS)} duration={DURATION}s seed={SEED} variants={VARIANTS} lm={LM_MODEL}/{LM_BACKEND} quant={QUANT}")
+    log(f"caption_chars={len(PROMPT)} lyrics_chars={len(lyrics)} instrumental={INSTRUMENTAL} lang={LANG} bpm={BPM} "
+        f"duration={DURATION}s seeds={SEEDS} variants={VARIANTS} lm={LM_MODEL}/{LM_BACKEND} quant={QUANT}")
+    if not INSTRUMENTAL and not lyrics:
+        log("WARNING: vocal song requested but lyrics are empty - the model will improvise")
 
     t0 = time.time()
     ok, msg = ensure_main_model(prefer_source="huggingface"); log("main model:", ok, msg)
@@ -154,7 +178,8 @@ def main():
         if not ok: raise SystemExit("LM init failed")
 
     date = f"{datetime.date.today():%Y-%m-%d}"
-    results, current_dit, dit_handler = {}, None, None
+    run = f"{datetime.datetime.utcnow():%H%M%S}"
+    results, current_dit, dit_handler = [], None, None
     for label in VARIANTS:
         cfg = CONFIGS[label]
         if cfg["dit"] != current_dit:
@@ -182,7 +207,7 @@ def main():
             try:
                 cot = cfg.get("cot", True)
                 params = GenerationParams(
-                    task_type="text2music", caption=PROMPT, lyrics=LYRICS, instrumental=False, vocal_language="en",
+                    task_type="text2music", caption=PROMPT, lyrics=lyrics, instrumental=INSTRUMENTAL, vocal_language=LANG,
                     bpm=BPM, duration=DURATION, inference_steps=cfg["steps"], guidance_scale=cfg["guidance"], shift=cfg["shift"],
                     seed=seed, thinking=cfg["thinking"],
                     use_cot_metas=cot, use_cot_caption=cot, use_cot_language=cot)
@@ -196,27 +221,39 @@ def main():
                 a = res.audios[0]
                 sr = int(a.get("sample_rate", 48000))
                 pcm = to_pcm16(a["tensor"])
-                wav = pcm_to_wav(pcm, sr)
-                name = f"{date}/v15-{tag}-{datetime.datetime.utcnow():%H%M%S}.wav"
-                upload(name, wav)
-                log(f"AUDIO[{tag}] seconds={pcm.shape[0]/sr:.1f} sr={sr} channels={pcm.shape[1]}")
-                if pcm.shape[0] / sr > 90:     # long songs: also upload 60 s parts (log-based download is capped at ~64 MB)
+                seconds = pcm.shape[0] / sr
+                base = f"{date}/song-{run}-{tag}"
+                item = {"tag": tag, "variant": label, "seed": seed, "seconds": round(seconds, 1), "sr": sr, "wav": base + ".wav",
+                        "mp3": None, "parts": []}
+                upload(item["wav"], pcm_to_wav(pcm, sr))
+                log(f"uploaded {item['wav']}")
+                if MAKE_MP3:
+                    try:
+                        mp3 = pcm_to_mp3(pcm, sr)
+                        item["mp3"] = base + ".mp3"
+                        upload(item["mp3"], mp3)
+                        log(f"uploaded {item['mp3']} {len(mp3)} bytes")
+                    except Exception as e:                      # never lose the song because of the mp3 step
+                        log(f"MP3_FAILED {tag}: {e!r}")
+                if MAKE_PARTS and seconds > 90:
                     seg = sr * 60
                     for i, k in enumerate(range(0, pcm.shape[0], seg), start=1):
-                        part = name.replace(".wav", f"-part{i}.wav")
+                        part = f"{base}-part{i}.wav"
                         upload(part, pcm_to_wav(pcm[k:k + seg], sr))
-                        log(f"uploaded {part} part of {name}")
+                        item["parts"].append(part)
+                    log(f"uploaded {len(item['parts'])} wav parts")
                 meta = {k: v for k, v in (res.extra_outputs or {}).items() if k in ("lm_metadata", "time_costs")}
+                lm = meta.get("lm_metadata") or {}
+                item.update({"bpm": lm.get("bpm") or BPM, "key": lm.get("keyscale"), "gen_seconds": round(time.time() - t1)})
                 log(f"META[{tag}] " + json.dumps(meta, default=str, ensure_ascii=True)[:1500])
-                log(f"uploaded {name} {len(wav)} bytes")
-                log(f"VARIANT_DONE {tag} {time.time()-t1:.0f}s")
-                results[tag] = name
-            except Exception as e:  # keep going: one failing variant must not lose the others
+                log("SONG_DONE " + json.dumps(item, ensure_ascii=True))
+                results.append(item)
+            except Exception as e:  # keep going: one failing song must not lose the others
                 log(f"VARIANT_FAILED {tag}: {e!r}")
                 mem_report(f"{tag}@fail")
                 traceback.print_exc(); sys.stdout.flush()
                 gc.collect(); torch.cuda.empty_cache()
-    log("SUMMARY " + json.dumps(results))
+    log("SUMMARY " + json.dumps([r["tag"] for r in results]))
     if not results:
         sys.exit(1)
 

@@ -40,11 +40,11 @@ $cid = Get-AzValue identity show -n $IDENTITY -g $RG --query clientId -o tsv
 if (-not (Test-Az containerapp job show -n $fjob -g $RG -o none)) {
     Invoke-Az containerapp job create -n $fjob -g $RG --environment $ENV_NAME --workload-profile-name Consumption `
         --trigger-type Manual --replica-timeout 900 --replica-retry-limit 0 --replica-completion-count 1 --parallelism 1 `
-        --image "$ACR.azurecr.io/aimusic:v4" --cpu 1 --memory 2Gi `
+        --image "$ACR.azurecr.io/$IMG_BASE" --cpu 1 --memory 2Gi `
         --registry-server "$ACR.azurecr.io" --registry-identity $idRes --mi-user-assigned $idRes `
         --command python --args fetch.py $Blob --env-vars "STORAGE_ACCOUNT=$SA" CONTAINER=songs "AZURE_CLIENT_ID=$cid" -o none | Out-Null
 } else {
-    Invoke-Az containerapp job update -n $fjob -g $RG --command python --args fetch.py $Blob -o none | Out-Null
+    Invoke-Az containerapp job update -n $fjob -g $RG --image "$ACR.azurecr.io/$IMG_BASE" --command python --args fetch.py $Blob -o none | Out-Null
 }
 $ex = Get-AzValue containerapp job start -n $fjob -g $RG --query name -o tsv
 Write-Host "fetch execution: $ex"

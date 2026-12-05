@@ -37,3 +37,10 @@ export JOB=${JOB:-job-aimusic-daily}
 export IDENTITY=${IDENTITY:-id-aimusic}
 export GPU_PROFILE=gpu-t4
 export CRON=${CRON:-"0 2 * * *"}
+
+# Jobs and images live here so the scripts and deploy never disagree.
+export GEN_JOB=${GEN_JOB:-job-aimusic-gen}          # ACE-Step v1.5 song generator (GPU)
+export FETCH_JOB=${FETCH_JOB:-job-aimusic-fetch}    # one-off helper: reads a private blob and prints it to the log
+export IMG_V15=${IMG_V15:-aimusic-v15:v5}           # app/Dockerfile.v15   (generate_v15.py)
+export IMG_BASE=${IMG_BASE:-aimusic:v5}             # app/Dockerfile       (fetch.py + legacy MusicGen daily job)
+export IMG_VOCAL=${IMG_VOCAL:-aimusic-vocal:v1}     # app/Dockerfile.vocal (legacy ACE-Step v1, only with --legacy)

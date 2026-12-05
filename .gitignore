@@ -1,25 +1,18 @@
 # Generated / intermediate files (do not commit)
 
-# deploy output: contains subscription ID, resource IDs and the managed identity client ID
+# deploy --legacy output: contains subscription ID, resource IDs and the managed identity client ID
 infra/job.generated.yaml
 
-# execution-name scratch files from manual runs
-.fetch_exec
-.last_exec
-.vocal_exec
+# scratch file written by infra/ab-v15.sh
+.exp_exec
 
-# per-deployer resource-name suffix (local deployment state; committing it would make
-# other people's deployments collide with your globally-unique ACR/Storage names)
-.suffix
-
-# downloaded songs and temporary decode data
+# songs and their working files (output/ is the default destination of song.sh / song.ps1)
 output/
+*.mp3
 *.wav
-rows.json
 
 # logs
 *.log
-deploy.log
 
 # Python
 __pycache__/
@@ -30,5 +23,3 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
-.exp_exec
-.exp_exec_240

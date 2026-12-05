@@ -39,3 +39,40 @@ function Wait-JobExecution {
     }
     return 'Timeout'
 }
+
+# Python 3.8+ for songcli.py. Returns @(exe, extra-args...).
+function Find-Python {
+    foreach ($c in 'python', 'python3', 'py') {
+        $cmd = Get-Command $c -ErrorAction SilentlyContinue
+        if (-not $cmd) { continue }
+        $pre = @(); if ($c -eq 'py') { $pre = @('-3') }
+        try {
+            $null = & $cmd.Source @pre -c 'import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)' 2>$null
+            if ($LASTEXITCODE -eq 0) { return , (@($cmd.Source) + $pre) }
+        } catch { }
+    }
+    throw 'Python 3.8+ is required (python --version). Install it from https://www.python.org/downloads/'
+}
+
+# Run songcli.py with the Azure resource names as environment variables, restored afterwards
+# (so they do not linger in your PowerShell session). All options travel in a UTF-8 JSON file: quotes and Chinese text are safe.
+function Invoke-SongCli {
+    param([string]$Command, [hashtable]$Request, [switch]$NoNames)
+    $py = Find-Python
+    $names = [ordered]@{ RG = $RG; ENV_NAME = $ENV_NAME; IDENTITY = $IDENTITY; ACR = $ACR; SA = $SA; GEN_JOB = $GEN_JOB
+                         FETCH_JOB = $FETCH_JOB; IMG_V15 = $IMG_V15; IMG_BASE = $IMG_BASE }
+    $saved = @{}
+    $tmp = [System.IO.Path]::GetTempFileName()
+    try {
+        [System.IO.File]::WriteAllText($tmp, ($Request | ConvertTo-Json -Depth 5), (New-Object System.Text.UTF8Encoding($false)))
+        foreach ($k in @($names.Keys)) { $saved[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, [string]$names[$k]) }
+        $script = Join-Path $PSScriptRoot 'songcli.py'
+        $argList = @($py | Select-Object -Skip 1) + @($script, $Command, '--request', $tmp)
+        $ErrorActionPreference = 'Continue'   # python's own error text goes to stderr; do not let PowerShell turn it into an exception
+        & $py[0] @argList | Out-Host           # Out-Host: stream live instead of becoming the function's return value
+        return $LASTEXITCODE
+    } finally {
+        foreach ($k in @($saved.Keys)) { [Environment]::SetEnvironmentVariable($k, $saved[$k]) }
+        Remove-Item -Force -ErrorAction SilentlyContinue $tmp
+    }
+}

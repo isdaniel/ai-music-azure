@@ -24,7 +24,7 @@ if ($LyricsFile) { $Lyrics = Get-Content -Raw -Encoding UTF8 -Path $LyricsFile }
 # real line breaks -> literal \n (the container converts it back)
 $Lyrics = ($Lyrics.Trim() -replace '\r?\n', '\n')
 
-$img = if ($Mode -eq 'vocal') { 'aimusic-vocal:v1' } else { 'aimusic:v4' }
+$img = if ($Mode -eq 'vocal') { $IMG_VOCAL } else { $IMG_BASE }
 $cid = Get-AzValue identity show -n $IDENTITY -g $RG --query clientId -o tsv
 Write-Host "mode=$Mode duration=${Duration}s image=$img"
 $ex = Get-AzValue containerapp job start -n $JOB -g $RG --image "$ACR.azurecr.io/$img" --container-name generator --cpu 8 --memory 56Gi `

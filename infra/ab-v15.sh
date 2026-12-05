@@ -17,14 +17,14 @@ if ! az containerapp job show -n $EXPJOB -g $RG -o none 2>/dev/null; then
   echo "creating $EXPJOB (GPU T4, 60 min timeout)"
   az containerapp job create -n $EXPJOB -g $RG --environment $ENV_NAME --workload-profile-name $GPU_PROFILE \
     --trigger-type Manual --replica-timeout 3600 --replica-retry-limit 0 --replica-completion-count 1 --parallelism 1 \
-    --image $ACR.azurecr.io/aimusic-v15:v3 --container-name generator --cpu 8 --memory 56Gi \
+    --image $ACR.azurecr.io/$IMG_V15 --container-name generator --cpu 8 --memory 56Gi \
     --registry-server $ACR.azurecr.io --registry-identity "$ID_RES" --mi-user-assigned "$ID_RES" \
     --env-vars STORAGE_ACCOUNT=$SA CONTAINER=songs AZURE_CLIENT_ID=$CID -o none 2>&1 | grep -v WARNING || true
 fi
-EX=$(az containerapp job start -n $EXPJOB -g $RG --image $ACR.azurecr.io/aimusic-v15:v3 --container-name generator --cpu 8 --memory 56Gi \
+EX=$(az containerapp job start -n $EXPJOB -g $RG --image $ACR.azurecr.io/$IMG_V15 --container-name generator --cpu 8 --memory 56Gi \
   --env-vars "PROMPT=$PROMPT" "LYRICS=$LY" "SEED=$SEED" "DURATION_SEC=$DUR" "V15_VARIANTS=$VARIANTS" "V15_DTYPE=$DTYPE" "BPM=$BPMV" "V15_SEEDS=$SEEDS" STORAGE_ACCOUNT=$SA CONTAINER=songs AZURE_CLIENT_ID=$CID \
   --query name -o tsv 2>&1 | tail -1)
-echo "execution: $EX  (first run downloads ~10+ GB of models; allow 20-40 min)"; echo "$EX" > "$HERE/../.exp_exec"
+echo "execution: $EX  (GPU node start + image pull take ~6 min before the container runs; allow 15-25 min)"; echo "$EX" > "$HERE/../.exp_exec"
 for i in $(seq 1 130); do
   st=$(az containerapp job execution show -n $EXPJOB -g $RG --job-execution-name "$EX" --query properties.status -o tsv 2>/dev/null || true)
   echo "$(date +%T) $st"; case "$st" in Succeeded|Failed|Stopped|Degraded) break;; esac; sleep 30
