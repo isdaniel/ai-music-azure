@@ -23,3 +23,13 @@ __pycache__/
 .idea/
 .DS_Store
 Thumbs.db
+
+# Terraform (state holds resource IDs; never commit it). Keep .terraform.lock.hcl tracked.
+infra/terraform/.terraform/
+infra/terraform/*.tfstate
+infra/terraform/*.tfstate.*
+infra/terraform/tfplan
+infra/terraform/*.tfplan
+infra/terraform/crash.log
+infra/terraform/*.tfvars
+!infra/terraform/*.tfvars.example

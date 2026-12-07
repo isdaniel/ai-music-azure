@@ -1,0 +1,5 @@
+# Copy to terraform.tfvars (git-ignored) to change defaults without command-line flags.
+# location            = "swedencentral"   # serverless T4 GPU: westus3, australiaeast, swedencentral
+# resource_group_name = "rg-aimusic"
+# name_prefix         = "aimusic"         # 3-12 lowercase letters/digits
+# python_command      = "python"          # use python3 on Linux/macOS

@@ -1,6 +1,7 @@
 # PowerShell version of config.sh. Dot-source it: . .\config.ps1
 # NOTE: keep this file ASCII-only (Windows PowerShell 5.1 reads BOM-less files as ANSI).
-# Edit as needed. Serverless GPU (T4) is only in some regions: westus3, australiaeast, swedencentral.
+# Names of the deployed Azure resources. They are CREATED BY TERRAFORM (infra\terraform); override any of them with env vars.
+# Serverless GPU (T4) is only in some regions: westus3, australiaeast, swedencentral.
 
 $env:PYTHONUTF8 = '1'
 $env:PYTHONIOENCODING = 'utf-8'
@@ -15,13 +16,9 @@ function Get-ConfigValue($Name, $Default) {
 }
 
 $LOC         = Get-ConfigValue 'LOC' 'swedencentral'
-$RG          = Get-ConfigValue 'RG' 'rg-aimusic-test'
+$RG          = Get-ConfigValue 'RG' 'rg-aimusic'
 $ENV_NAME    = Get-ConfigValue 'ENV_NAME' 'cae-aimusic'
-$JOB         = Get-ConfigValue 'JOB' 'job-aimusic-daily'
 $IDENTITY    = Get-ConfigValue 'IDENTITY' 'id-aimusic'
-$VNET        = Get-ConfigValue 'VNET' 'vnet-aimusic'
-$GPU_PROFILE = 'gpu-t4'
-$CRON        = Get-ConfigValue 'CRON' '0 2 * * *'
 
 # ACR and the Storage account have PUBLIC DNS names, so Azure requires them to be globally unique and they carry a suffix.
 # Every other resource is unique only inside the resource group. No manual setup and no state file: each name is
@@ -66,9 +63,6 @@ if (-not $SA) {
     }
 }
 
-# Jobs and images live here so the scripts and deploy never disagree.
+# Deployed by Terraform; names follow its name_prefix variable ("aimusic").
 $GEN_JOB    = Get-ConfigValue 'GEN_JOB' 'job-aimusic-gen'        # ACE-Step v1.5 song generator (GPU)
 $FETCH_JOB  = Get-ConfigValue 'FETCH_JOB' 'job-aimusic-fetch'    # one-off helper: reads a private blob and prints it to the log
-$IMG_V15    = Get-ConfigValue 'IMG_V15' 'aimusic-v15:v5'         # app\Dockerfile.v15   (generate_v15.py)
-$IMG_BASE   = Get-ConfigValue 'IMG_BASE' 'aimusic:v5'            # app\Dockerfile       (fetch.py + legacy MusicGen daily job)
-$IMG_VOCAL  = Get-ConfigValue 'IMG_VOCAL' 'aimusic-vocal:v1'     # app\Dockerfile.vocal (legacy ACE-Step v1, only with -Legacy)

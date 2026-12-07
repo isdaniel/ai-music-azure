@@ -60,7 +60,7 @@ function Invoke-SongCli {
     param([string]$Command, [hashtable]$Request, [switch]$NoNames)
     $py = Find-Python
     $names = [ordered]@{ RG = $RG; ENV_NAME = $ENV_NAME; IDENTITY = $IDENTITY; ACR = $ACR; SA = $SA; GEN_JOB = $GEN_JOB
-                         FETCH_JOB = $FETCH_JOB; IMG_V15 = $IMG_V15; IMG_BASE = $IMG_BASE }
+                         FETCH_JOB = $FETCH_JOB }
     $saved = @{}
     $tmp = [System.IO.Path]::GetTempFileName()
     try {

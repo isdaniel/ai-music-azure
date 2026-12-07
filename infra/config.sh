@@ -1,8 +1,9 @@
-# Edit as needed. Serverless GPU (T4) is only in some regions: westus3, australiaeast, swedencentral.
+# Names of the deployed Azure resources. They are CREATED BY TERRAFORM (infra/terraform); override any of them with env vars.
+# Serverless GPU (T4) is only in some regions: westus3, australiaeast, swedencentral.
 export MSYS_NO_PATHCONV=1
 export PYTHONUTF8=1 PYTHONIOENCODING=utf-8
 export LOC=${LOC:-swedencentral}
-export RG=${RG:-rg-aimusic-test}
+export RG=${RG:-rg-aimusic}
 
 # ACR and the Storage account have PUBLIC DNS names (<name>.azurecr.io, <name>.blob.core.windows.net), so Azure requires
 # them to be globally unique and they carry a suffix. Every other resource is unique only inside the resource group.
@@ -33,14 +34,8 @@ if [ -z "${SA:-}" ]; then
 fi
 export ACR SA
 export ENV_NAME=${ENV_NAME:-cae-aimusic}
-export JOB=${JOB:-job-aimusic-daily}
 export IDENTITY=${IDENTITY:-id-aimusic}
-export GPU_PROFILE=gpu-t4
-export CRON=${CRON:-"0 2 * * *"}
 
-# Jobs and images live here so the scripts and deploy never disagree.
+# Deployed by Terraform (infra/terraform); names follow its name_prefix variable ("aimusic").
 export GEN_JOB=${GEN_JOB:-job-aimusic-gen}          # ACE-Step v1.5 song generator (GPU)
 export FETCH_JOB=${FETCH_JOB:-job-aimusic-fetch}    # one-off helper: reads a private blob and prints it to the log
-export IMG_V15=${IMG_V15:-aimusic-v15:v5}           # app/Dockerfile.v15   (generate_v15.py)
-export IMG_BASE=${IMG_BASE:-aimusic:v5}             # app/Dockerfile       (fetch.py + legacy MusicGen daily job)
-export IMG_VOCAL=${IMG_VOCAL:-aimusic-vocal:v1}     # app/Dockerfile.vocal (legacy ACE-Step v1, only with --legacy)

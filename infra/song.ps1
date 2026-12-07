@@ -10,7 +10,7 @@
 .EXAMPLE
   .\infra\song.ps1 "bedtime song" -LyricsFile .\my-lyrics.txt -Style "acoustic guitar" -Count 3   # your own lyrics, 3 candidates
 .NOTES
-  Needs: Azure CLI (az login), Python 3.8+, and the one-time setup:  .\infra\deploy.ps1
+  Needs: Azure CLI (az login), Python 3.8+, and the one-time setup:  terraform -chdir=infra/terraform apply
 #>
 [CmdletBinding()]
 param(

@@ -16,11 +16,12 @@ bash infra/song.sh "一首關於夜晚的輕柔搖籃曲" -d 240        # bash /
 3. [指令說明：song 與 lyrics](#指令說明song-與-lyrics)
 4. [歌詞：Azure OpenAI](#歌詞azure-openai)
 5. [輸出檔案與時間](#輸出檔案與時間)
-6. [架構與資源](#架構與資源)
-7. [疑難排解](#疑難排解)
-8. [進階與舊版腳本](#進階與舊版腳本)
-9. [實驗紀錄與已知限制](#實驗紀錄與已知限制)
-10. [專案結構](#專案結構)
+6. [架構與資源（Terraform）](#架構與資源terraform)
+7. [管理資源：更新與一鍵清除](#管理資源更新與一鍵清除)
+8. [費用估算](#費用估算)
+9. [疑難排解](#疑難排解)
+10. [實驗紀錄與已知限制](#實驗紀錄與已知限制)
+11. [專案結構](#專案結構)
 
 ## 先決條件
 
@@ -28,6 +29,7 @@ bash infra/song.sh "一首關於夜晚的輕柔搖籃曲" -d 240        # bash /
 |---|---|
 | Azure 訂閱 | 需要能建立資源，並且在 **swedencentral** 有 Serverless GPU（T4）配額（支援 GPU 的區域：westus3、australiaeast、swedencentral）|
 | [Azure CLI](https://aka.ms/installazurecli) | 先 `az login` |
+| [Terraform](https://developer.hashicorp.com/terraform/install) ≥ 1.6 | 建立與管理所有 Azure 資源。Windows：`winget install Hashicorp.Terraform` |
 | Python 3.8+ | 只用標準函式庫，不用 `pip install`。`song`／`lyrics` 的核心是 `infra/songcli.py` |
 | Windows：Git Bash **或** PowerShell | 兩邊指令效果相同。實測：bash 與 Windows PowerShell 5.1 都完整跑過「想法 → MP3」；PowerShell 7 只測到「寫歌詞」與設定載入 |
 | （歌詞用）一個 Azure OpenAI／AI Foundry 的聊天模型部署 | 沒有也能用，見 [歌詞：Azure OpenAI](#歌詞azure-openai) |
@@ -36,20 +38,24 @@ bash infra/song.sh "一首關於夜晚的輕柔搖籃曲" -d 240        # bash /
 
 ```bash
 az login                                  # 1) 登入 Azure
-bash infra/deploy.sh                      # 2) 一次性建置：資源、映像、GPU Job（約 15–25 分鐘，可重複執行）
+terraform -chdir=infra/terraform init     # 2a) 第一次才需要
+terraform -chdir=infra/terraform apply    # 2b) 一次性建置：先顯示計畫，輸入 yes 確認；實測約 18 分鐘（環境建立約 16 分鐘），可重複執行
 bash infra/song.sh "a gentle lullaby about the night" -d 60     # 3) 產生歌曲
 ```
 PowerShell 版本：
 ```powershell
 az login
-.\infra\deploy.ps1
+terraform -chdir=infra/terraform init
+terraform -chdir=infra/terraform apply
 .\infra\song.ps1 "a gentle lullaby about the night" -Duration 60
 ```
 > 若 PowerShell 顯示「因為這個系統上已停用指令碼執行」：`powershell -ExecutionPolicy Bypass -File .\infra\song.ps1 ...`，或 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`。
 
+第 2 步建立的內容見[架構與資源（Terraform）](#架構與資源terraform)；用完要全部移除，一行指令：`terraform -chdir=infra/terraform destroy`。
+
 第 3 步會依序：**LLM 寫歌詞與風格標籤 → 啟動 GPU Job 生成 → 下載 MP3**。完成後輸出在 `output/<時間>-<主題>/`。
 
-每次執行都要等 GPU 節點啟動與拉取大映像（約 6 分鐘），所以一首歌從頭到尾約 13 分鐘（見[輸出檔案與時間](#輸出檔案與時間)）。
+每次執行都要等 GPU 節點啟動與拉取大映像（約 6 分鐘），所以一首歌從頭到尾約 11–13 分鐘（見[輸出檔案與時間](#輸出檔案與時間)）。
 
 ## 指令說明：song 與 lyrics
 
@@ -57,7 +63,8 @@ az login
 |---|---|---|
 | 想法 → 歌詞 → 歌曲 → MP3 | `bash infra/song.sh "想法" [選項]` | `.\infra\song.ps1 "想法" [參數]` |
 | 只寫歌詞與標籤（不用 GPU，約 20 秒）| `bash infra/lyrics.sh "想法" [選項]` | `.\infra\lyrics.ps1 "想法" [參數]` |
-| 一次性建置 | `bash infra/deploy.sh [--legacy] [--rebuild]` | `.\infra\deploy.ps1 [-Legacy] [-Rebuild]` |
+| 一次性建置／之後更新（Terraform）| `terraform -chdir=infra/terraform apply` | 同左（bash 與 PowerShell 指令相同）|
+| **一鍵清除全部資源** | `terraform -chdir=infra/terraform destroy` | 同左（bash 與 PowerShell 指令相同）|
 | 下載已生成的歌曲（blob 名稱）| `bash infra/fetch-song.sh <blob> [out]` | `.\infra\fetch-song.ps1 <blob> [out]` |
 
 ### 常用範例
@@ -117,7 +124,7 @@ export AI_MODEL="<部署名稱>"                      # 例如 gpt-5.4
 ```powershell
 $env:AI_ENDPOINT = "https://<你的資源>.openai.azure.com"; $env:AI_MODEL = "<部署名稱>"
 ```
-**檢查是否可用：** `python infra/songcli.py check`（`deploy` 結尾也會自動檢查）。
+**檢查是否可用：** `python infra/songcli.py check`。
 
 **沒有 Azure OpenAI 時**，仍可使用：
 - 自備歌詞：`-f my-lyrics.txt`（或 `--lyrics`），標籤用你的想法加 `-s`；
@@ -151,8 +158,8 @@ output/20261205-101500-a-gentle-lullaby/
 | GPU 節點啟動 + 拉取映像（容器開始執行之前）| **約 6 分鐘**（最大的等待來源）|
 | 載入模型（下載約 13–17 秒 + LM／DiT 初始化約 40 秒）| 約 1 分鐘 |
 | 生成 60 秒歌曲（turbo + LM）| 約 70 秒／首（240 秒歌曲約 4 分鐘；sft 約 90 秒／首）|
-| 日誌匯入 + 下載 MP3 | 約 1 分 40 秒／首（目前依序下載）|
-| **合計** | 1 首 60 秒約 **13 分鐘**；2 首約 **16–17 分鐘** |
+| 日誌匯入 + 下載 MP3 | 約 35 秒–1 分 10 秒／首（精簡的下載映像；目前依序下載）|
+| **合計** | 1 首 60 秒約 **11–13 分鐘**（新環境實測 11 分 25 秒、11 分鐘）；2 首約 **16 分鐘** |
 
 - `-n 3` 在**同一次** GPU 執行內產生 3 個版本，6 分鐘的啟動成本只付一次，每多一首只多約 70 秒生成加 1 分 40 秒下載；
 - GPU 只在 Job 執行時計費，閒置為 0；ACR 與私有端點有小額固定費用。實際費用請看 Azure 成本分析。
@@ -179,35 +186,102 @@ output/20261205-101500-a-gentle-lullaby/
 ```
 
 
-| 資源 | 預設名稱 | 用途 |
-|---|---|---|
-| Resource Group | `rg-aimusic-test` | 全部資源；刪除即全部清除 |
-| VNet + 2 子網 | `vnet-aimusic` | `snet-cae`、`snet-pe` |
-| Storage Account（私有）| `saaimusic<後綴>` | 存歌曲，container `songs` |
-| Private Endpoint + Private DNS | `pe-saaimusic<後綴>` | VNet 內存取 Blob |
-| Container Registry | `acraimusic<後綴>` | 映像（`az acr build`，不需本機 docker）|
-| Managed Identity | `id-aimusic` | 拉映像、讀寫 Blob（無金鑰）|
-| Container Apps 環境 | `cae-aimusic` | VNet 整合，含 `gpu-t4` profile |
-| Job `job-aimusic-gen` | | GPU 歌曲生成器（逾時 60 分鐘）|
-| Job `job-aimusic-fetch` | | 下載輔助（CPU）|
-| Log Analytics | 自動建立 | 日誌；結果與下載資料都靠它 |
+### 由 Terraform 建立的資源（`infra/terraform/`）
 
-### 資源名稱與後綴
+| 檔案 | 資源 | 預設名稱 | 用途 |
+|---|---|---|---|
+| `main.tf` | Resource Group | `rg-aimusic` | 全部資源；`terraform destroy` 刪除它 |
+| | VNet + 2 子網 | `vnet-aimusic` | `snet-cae`（委派給 Container Apps）、`snet-pe` |
+| | Storage Account（**私有**）| `saaimusic<雜湊>` | 存歌曲，container `songs`；公網關閉、只允許 Entra 驗證 |
+| | Private Endpoint + Private DNS | `pe-saaimusic<雜湊>` | VNet 內存取 Blob |
+| | Container Registry（Basic）| `acraimusic<雜湊>` | 映像 |
+| | Managed Identity + 角色 | `id-aimusic` | `AcrPull`（拉映像）、`Storage Blob Data Contributor`（讀寫 Blob），無金鑰 |
+| | Log Analytics | `log-aimusic` | 日誌；歌曲結果與下載資料都靠它（保留 30 天）|
+| | Container Apps 環境 | `cae-aimusic` | VNet 整合、內部負載平衡；含 `Consumption` 與 `gpu-t4`（Serverless T4）兩個設定檔 |
+| | Job `job-aimusic-gen` | | GPU 歌曲生成器（逾時 60 分鐘）|
+| | Job `job-aimusic-fetch` | | 下載輔助（CPU）|
+| `images.tf` | 映像建置 | `aimusic-v15:<雜湊>`、`aimusic-fetch:<雜湊>` | 在 ACR 雲端建置（`az acr build`，不需本機 docker）；**標籤是原始碼的內容雜湊** |
 
-ACR 與 Storage 的名稱是**公開 DNS**（`*.azurecr.io`、`*.blob.core.windows.net`），Azure 要求**全球唯一**，所以帶一個後綴；其他資源只需在資源群組內唯一。腳本**不需要你設定任何東西、也沒有狀態檔**：
+**平台自動產生、不在 Terraform 裡的東西**（不需處理，`terraform destroy` 會一併移除或由平台移除）：
+- `ME_cae-aimusic_…`：Container Apps 環境的受管資源群組，內含內部負載平衡器 `capp-svc-lb`；
+- 訂閱的 **Defender for Storage** 自動在資源群組內建立一個 **Event Grid 系統主題**（`<storage>-<GUID>`，事件訂閱 `StorageAntimalwareSubscription`）：每次上傳檔案就通知 Defender 掃描惡意程式。這是訂閱的安全基準，不是本專案的設定，也會產生費用（見[費用估算](#費用估算)）。
 
-1. 設定了環境變數 `ACR`／`SA`（或 `SUFFIX`）就用它；
-2. 否則使用資源群組內**已存在**、名稱以 `acraimusic`／`saaimusic` 開頭的資源（任何後綴都可以）；
-3. 全新部署才使用「訂閱 ID 的雜湊前 6 碼」（同一訂閱得到固定名稱，bash 與 PowerShell 算出的值一致）。
+### 名稱與設定
 
-其他可用環境變數：`LOC`（區域）、`RG`、`ENV_NAME`、`IDENTITY`、`GEN_JOB`、`FETCH_JOB`、`IMG_V15`、`IMG_BASE`（見 `infra/config.sh`／`config.ps1`）。
+- ACR 與 Storage 的名稱是**公開 DNS**（`*.azurecr.io`、`*.blob.core.windows.net`），Azure 要求**全球唯一**，所以帶一個後綴。Terraform 以 `md5(訂閱 ID/資源群組名稱)` 的前 6 碼產生，**同一個訂閱與資源群組永遠得到同樣的名稱**，不需要手動設定，也沒有額外的狀態檔。
+- 其他資源只需在資源群組內唯一，名稱由 `name_prefix`（預設 `aimusic`）決定。
+- `song`／`lyrics`／`fetch` 不需要知道這些名稱：`infra/config.sh`／`config.ps1` 會在資源群組裡依前綴探索 ACR 與 Storage。要指向其他資源群組：`RG=<名稱>`（bash）或 `$env:RG = '<名稱>'`（PowerShell）。
+- 可調的 Terraform 變數見 `infra/terraform/variables.tf`（區域、資源群組名稱、前綴、GPU 規格、逾時…），用 `terraform -chdir=infra/terraform apply -var=location=westus3` 或建立 `infra/terraform/terraform.tfvars`（已被 `.gitignore` 排除）。
+
+## 管理資源：更新與一鍵清除
+
+**日常管理（Terraform）**
+```bash
+terraform -chdir=infra/terraform apply    # 改了設定或程式後再執行：只更新有差異的部分；每次都會先顯示計畫
+cd infra/terraform
+terraform plan                  # 與雲端比對：有人在入口網站手動改過什麼？
+terraform output                # 資源名稱
+terraform state list            # Terraform 管理的資源清單
+```
+- **改程式會自動重建映像**：映像標籤是 `app/generate_v15.py`、`Dockerfile.v15`（或 `fetch.py`、`Dockerfile.fetch`）的內容雜湊。改了檔案，下一次 `terraform apply` 就會重建並讓 Job 改用新映像；沒改就略過（不會重複建置）。
+- `song`／`lyrics`／`fetch` **只啟動 Job 並在啟動時覆寫參數，從不修改資源本身**，所以 `terraform plan` 不會被日常使用弄髒。
+- 狀態檔在 `infra/terraform/terraform.tfstate`（本機、已被 `.gitignore` 排除）。**不要刪**；多人協作請改用遠端狀態（Azure Storage backend），注意本專案的 Storage 是私有的，要另開一個專用帳戶。
+
+**一鍵清除（`terraform destroy`）**
+```
+terraform -chdir=infra/terraform destroy        # 列出將被刪除的 20 個資源，輸入 yes 確認（bash 與 PowerShell 指令相同）
+```
+- 刪除 Terraform 建立的**全部**資源：資源群組、Storage、ACR、Container Apps 環境與它的受管群組 `ME_…`、Log Analytics… 結束時它們都已經不存在。實測約 27 分鐘，其中 Container Apps 環境就占約 24 分鐘。
+- Defender 自動建立、不在 Terraform 管理內的 Event Grid 主題，會隨資源群組一起刪除（provider 設了 `prevent_deletion_if_contains_resources = false`）；Log Analytics 會被**永久刪除**（`permanently_delete_on_destroy = true`），同名可以立刻重建。
+- ⚠️ **Storage 裡的歌曲也會被刪除**。`song` 已經把每首 MP3 存到你的 `output/`，但請在確認前自己檢查。
+- **不會動**：歌詞用的 Azure OpenAI 帳戶、訂閱層級的 Defender 方案、你本機的 `output/`。
+- 清除後再執行 `terraform -chdir=infra/terraform apply` 即可完整重建（映像需要重新建置，環境建立約 16 分鐘，整體約 18–20 分鐘）。
+
+**前提：`infra/terraform/terraform.tfstate` 還在**，Terraform 靠它知道要刪什麼。如果它遺失了，改用手動備援（先永久刪除 Log Analytics，否則同名重建會被軟刪除卡住 14 天）：
+```
+az monitor log-analytics workspace delete -g rg-aimusic -n log-aimusic --force true --yes
+az group delete -n rg-aimusic --yes
+```
+之後若要再用 Terraform 重建，請先刪除殘留的舊 `terraform.tfstate`（它指向已不存在的資源）。
+
+## 費用估算
+
+> 以下是用 **Azure 公開零售價 × 本專案的實測耗時**算出的**估計**，不是帳單，不含稅；你的訂閱若有額度可能抵扣。價格取自 Retail Prices API（瑞典中部、USD）。
+
+**一首歌的變動成本：約 0.09–0.45 美元，180 秒與 240 秒只差約 0.005 美元。** 主要是 GPU Job 執行時間（約 11–12 分鐘，其中約 6 分鐘是節點啟動與拉映像，我**假設**這段也計費）：
+
+| 項目 | 每首 |
+|---|---|
+| GPU Job（T4 $0.000095／秒；是否另外計 8 vCPU＋56 GiB 的 $0.00036／秒**未驗證**）| 約 $0.06–0.32 |
+| Azure OpenAI（`gpt-5.4`：輸入 $2.50、輸出 $15／百萬 token；token 數為估計）| 約 $0.03–0.07 |
+| Log Analytics（$2.99／GB；每月前 5 GB 免費；日誌量為估計）| 約 $0–0.06 |
+| Defender 惡意程式掃描（$0.15／GB；每首上傳約 40–50 MB）| 約 $0.006–0.008 |
+| 下載 Job（CPU）、Blob 儲存 | < $0.01 |
+
+同一次執行用 `-n 3` 多產生版本，每多一首只多約 $0.02–0.1（只多生成時間，不再付 6 分鐘的啟動）。
+
+**固定成本（不論產幾首歌）：約 $40／月**，所以每月產歌很少時，固定成本才是大頭：
+
+| 項目 | 每月 |
+|---|---|
+| 內部負載平衡器（平台建立）| 約 $18（$0.025／小時）|
+| Defender for Storage（每個 Storage 帳戶）| 約 $9.8（$0.0134／小時）|
+| Private Endpoint | 約 $7.3 |
+| ACR Basic | $5（超過內含 10 GB 的映像另計）|
+
+**不常使用就用完即清**：`terraform -chdir=infra/terraform destroy` 把固定成本降到 0，下次用之前 `terraform apply` 重建。要看實際金額：入口網站 **Cost Management → Cost analysis →（範圍選資源群組）→ Group by Meter**。
 
 ## 疑難排解
 
 | 現象 | 原因與處理 |
 |---|---|
-| `job 'job-aimusic-gen' not found` | 還沒做一次性建置：`bash infra/deploy.sh` |
+| `job 'job-aimusic-gen' not found` | 還沒做一次性建置：`terraform -chdir=infra/terraform apply`；若用了別的資源群組，加上 `RG=<名稱>` |
 | `not logged in to Azure` | `az login` |
+| `terraform: command not found` | `winget install Hashicorp.Terraform`（或見官網安裝）|
+| Terraform 用到了錯的訂閱 | 它使用 `az` 目前選定的訂閱：`az account set --subscription <ID>`，或設 `ARM_SUBSCRIPTION_ID` |
+| `terraform apply` 卡在映像建置或失敗 | 建置在 ACR 雲端執行，會自動重試 3 次（Docker Hub 逾時很常見）。若仍失敗：`az acr task list-runs -r <acr> -o table`；再執行一次 `terraform apply` 即可從失敗處繼續。若 `python` 指令不對：`terraform -chdir=infra/terraform apply -var=python_command=python3` |
+| `terraform destroy` 無法刪除資源群組 | 本專案已在 provider 設定 `prevent_deletion_if_contains_resources = false`（Defender 自動建立的 Event Grid 主題在群組內，不在 Terraform 管理下）。若你改了這個設定才遇到，請還原 |
+| 用 `RG=...` 指向別的資源群組 | `RG=<名稱> bash infra/song.sh ...`；PowerShell：`$env:RG = '<名稱>'` |
 | `$'\r': command not found`／腳本語法錯誤 | 檔案被 git 轉成 CRLF。倉庫已加 `.gitattributes`（`*.sh`、`Dockerfile*`、`*.py`… 強制 LF）；若仍發生：`git add --renormalize .` 後重新 checkout |
 | LLM 401／403 | 帳號缺少該 Azure OpenAI 資源的 *Cognitive Services OpenAI User* 角色 |
 | `no Azure OpenAI deployment found` | 見[歌詞：Azure OpenAI](#歌詞azure-openai)；或自備歌詞／`--instrumental` |
@@ -218,13 +292,6 @@ ACR 與 Storage 的名稱是**公開 DNS**（`*.azurecr.io`、`*.blob.core.windo
 | Git Bash 把 `/subscriptions/...` 當路徑 | 已在 `config.sh` 設定 `MSYS_NO_PATHCONV=1`；請透過 `infra/*.sh` 執行 |
 | 想看 GPU Job 日誌 | `az containerapp job execution list -n job-aimusic-gen -g <RG> -o table`，再查 Log Analytics 的 `ContainerAppConsoleLogs_CL` |
 | 生成失敗（GPU 記憶體）| 生成程式會把峰值記憶體寫進日誌（`MEM[...]`）。T4 的 16 GB 上，240 秒歌曲峰值約 13.9 GB；更長的歌**未測試** |
-
-## 進階與舊版腳本
-
-- **清除全部資源**：`bash infra/cleanup.sh`／`.\infra\cleanup.ps1`（PowerShell 版會要你輸入資源群組名稱確認）。
-- **重新建置映像**（改了 `app/*.py` 之後）：`bash infra/deploy.sh --rebuild`／`.\infra\deploy.ps1 -Rebuild`。`deploy` 預設會略過 ACR 已有的標籤。
-- **A/B 實驗**：`bash infra/ab-v15.sh -v "turbo_pure,sft_pure" -S "42,43,44" -b 70 -d 60` 在同一個 Job 內比較多組設定（見[實驗紀錄](#實驗紀錄與已知限制)）。
-- **舊版（v1）腳本**：`generate-song.sh`／`.ps1`（ACE-Step v1 人聲＋MusicGen 純配樂）、`run-test.*` 與每日排程 Job。需要 `deploy --legacy`（`-Legacy`）建立 v1 映像與 `job-aimusic-daily`。**MusicGen 權重為 CC-BY-NC（非商用）**；新流程不使用它。
 
 ## 實驗紀錄與已知限制
 
@@ -250,9 +317,8 @@ ACR 與 Storage 的名稱是**公開 DNS**（`*.azurecr.io`、`*.blob.core.windo
 **其他已知限制**
 - **最大的等待是約 6 分鐘的 GPU 節點啟動與拉取映像**（模型下載本身只要十幾秒）。我沒有量測映像大小；縮小映像可能有幫助，但**尚未嘗試**。把模型打包進映像反而會讓映像更大，不建議。
 - 上游專案更新很快，`Dockerfile.v15` **鎖定 commit `ca1e85f`**；模型本身仍從 Hugging Face 下載最新版（尚未固定 revision）。
-- 資源群組內若有其他命名相符的 ACR／Storage，後綴探索會取第一個；需要時設 `ACR`／`SA` 明確指定。
+- 資源群組內若有其他命名相符的 ACR／Storage，`song` 的探索會取第一個；需要時設 `ACR`／`SA` 明確指定。
 - `--lossless` 的零件已分別驗證（WAV 下載 60 秒、SHA256 正確；分段拼接與格式不符時拒絕），但「長於 90 秒的歌曲 + `--lossless`」整條流程**沒有端到端跑過**。
-- `deploy` 的「建置失敗自動重試」只做過語法檢查（無法刻意製造 Docker Hub 暫時性故障）；`deploy.ps1` 的實測只走到「等待映像建置」，之後的步驟由 `deploy.sh` 完整驗證。
 
 ## 專案結構
 
@@ -260,14 +326,21 @@ ACR 與 Storage 的名稱是**公開 DNS**（`*.azurecr.io`、`*.blob.core.windo
 app/
   Dockerfile.v15      ACE-Step v1.5 映像（Python 3.11、uv sync --frozen、鎖定 commit）
   generate_v15.py     GPU 端：生成歌曲，上傳 WAV/MP3 並印出 SONG_DONE
-  Dockerfile / fetch.py / generate.py      下載輔助與舊版 MusicGen（舊版）
-  Dockerfile.vocal / requirements.txt      舊版 ACE-Step v1（--legacy）
+  Dockerfile.fetch    下載輔助映像（python-slim，只有 azure-identity 與 azure-storage-blob）
+  fetch.py            讀 Blob 並以 base64 印到日誌
 infra/
   song.sh   song.ps1     想法 → 歌詞 → 歌曲 → MP3（主要入口）
   lyrics.sh lyrics.ps1   只寫歌詞與標籤
-  deploy.sh deploy.ps1   一次性建置（可重複執行）
-  songcli.py             核心實作（標準函式庫），上面的腳本都呼叫它
-  config.sh config.ps1   資源名稱、Job、映像標籤（單一來源）
+  fetch-song.*           以 blob 名稱下載一首歌
+  songcli.py             核心實作（標準函式庫），song / lyrics / fetch 都呼叫它
+  build_image.py         在 ACR 建置映像（跳過已存在、失敗重試），由 Terraform 呼叫
+  config.sh config.ps1   資源名稱探索（RG、ACR、Storage、Job 名稱）
   _common.sh _common.ps1 共用函式
-  fetch-song.* generate-song.* run-test.* ab-v15.sh cleanup.*   舊版／進階／清除
+  terraform/
+    versions.tf          Terraform 與 provider 版本、provider 設定
+    variables.tf         可調參數
+    main.tf              網路、Storage、ACR、身分、Log Analytics、環境、兩個 Job
+    images.tf            內容雜湊標籤與映像建置
+    outputs.tf           輸出（資源名稱）
+    .terraform.lock.hcl  provider 版本鎖定（請提交）
 ```

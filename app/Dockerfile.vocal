@@ -1,7 +1,0 @@
-# ACE-Step pins transformers==4.50.0, so vocal mode needs its own image (separate from MusicGen).
-FROM pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime
-RUN apt-get update && apt-get install -y --no-install-recommends git build-essential && rm -rf /var/lib/apt/lists/*
-WORKDIR /app
-RUN pip install --no-cache-dir "git+https://github.com/ace-step/ACE-Step.git" azure-identity azure-storage-blob
-COPY generate.py .
-ENTRYPOINT ["python", "generate.py"]

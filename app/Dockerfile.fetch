@@ -1,0 +1,6 @@
+# Download helper: reads one blob through the private endpoint and prints it to the log. No ML libraries needed,
+# so this image is tiny (a few hundred MB instead of the multi-GB PyTorch image).
+FROM python:3.12-slim
+RUN pip install --no-cache-dir azure-identity azure-storage-blob
+WORKDIR /app
+COPY fetch.py .

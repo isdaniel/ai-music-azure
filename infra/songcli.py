@@ -8,7 +8,9 @@ Normally you do not call this directly; use the wrappers (they load the Azure re
 
 Sub-commands:  song | lyrics | fetch | check      (python songcli.py <cmd> -h  for options)
 Requires: Azure CLI logged in (az login), Python 3.8+. Resource names come from environment variables set by the wrappers:
-    RG ENV_NAME IDENTITY ACR SA GEN_JOB FETCH_JOB IMG_V15 IMG_BASE   (+ optional AI_ENDPOINT / AI_MODEL for the lyrics LLM)
+    RG ENV_NAME IDENTITY ACR SA GEN_JOB FETCH_JOB   (+ optional AI_ENDPOINT / AI_MODEL for the lyrics LLM)
+The Azure resources are created by Terraform (infra/terraform). songcli never modifies them: every run only *starts* a job with
+per-run overrides (image, environment variables, arguments), so `terraform plan` stays clean.
 """
 import argparse, base64, datetime, hashlib, json, os, random, re, shutil, subprocess, sys, time, urllib.error, urllib.request
 
@@ -373,26 +375,31 @@ def assemble(rows):
     return "ok", data
 
 
-def ensure_fetch_job(blob):
-    fjob, acr, rg = cfg("FETCH_JOB", "job-aimusic-fetch"), cfg("ACR", required=True), RG()
-    image = f"{acr}.azurecr.io/{cfg('IMG_BASE', 'aimusic:v5')}"
-    if az_try("containerapp", "job", "show", "-n", fjob, "-g", rg, "--query", "name", "-o", "tsv").strip():
-        az("containerapp", "job", "update", "-n", fjob, "-g", rg, "--image", image, "--command", "python", "--args", "fetch.py", blob, "-o", "none")
-    else:
-        idr = az("identity", "show", "-n", cfg("IDENTITY", "id-aimusic"), "-g", rg, "--query", "id", "-o", "tsv").strip()
-        cid = az("identity", "show", "-n", cfg("IDENTITY", "id-aimusic"), "-g", rg, "--query", "clientId", "-o", "tsv").strip()
-        az("containerapp", "job", "create", "-n", fjob, "-g", rg, "--environment", cfg("ENV_NAME", "cae-aimusic"),
-           "--workload-profile-name", "Consumption", "--trigger-type", "Manual", "--replica-timeout", "900", "--replica-retry-limit", "0",
-           "--replica-completion-count", "1", "--parallelism", "1", "--image", image, "--cpu", "1", "--memory", "2Gi",
-           "--registry-server", f"{acr}.azurecr.io", "--registry-identity", idr, "--mi-user-assigned", idr,
-           "--command", "python", "--args", "fetch.py", blob,
-           "--env-vars", f"STORAGE_ACCOUNT={cfg('SA', required=True)}", "CONTAINER=songs", f"AZURE_CLIENT_ID={cid}", "-o", "none")
-    return fjob
+def job_spec(job):
+    """Image / resources / container name exactly as Terraform deployed them (None if the job does not exist)."""
+    out = az_try("containerapp", "job", "show", "-n", job, "-g", RG(), "--query",
+                 "properties.template.containers[0].{image:image,cpu:resources.cpu,memory:resources.memory,name:name}", "-o", "json")
+    try:
+        d = json.loads(out) if out.strip() else None
+    except ValueError:
+        d = None
+    return d if d and d.get("image") else None
+
+
+def identity_client_id():
+    return az("identity", "show", "-n", cfg("IDENTITY", "id-aimusic"), "-g", RG(), "--query", "clientId", "-o", "tsv").strip()
 
 
 def fetch_blob(blob, dest):
-    fjob = ensure_fetch_job(blob)
-    ex = az("containerapp", "job", "start", "-n", fjob, "-g", RG(), "--query", "name", "-o", "tsv").strip().splitlines()[-1]
+    fjob = cfg("FETCH_JOB", "job-aimusic-fetch")
+    spec = job_spec(fjob)
+    if not spec:
+        raise AzError(f"job '{fjob}' not found - run the one-time setup first:  terraform -chdir=infra/terraform init && terraform -chdir=infra/terraform apply")
+    # The job is NOT modified (Terraform owns it): the blob name and settings are passed as per-run overrides.
+    ex = az("containerapp", "job", "start", "-n", fjob, "-g", RG(), "--image", spec["image"], "--container-name", spec["name"],
+            "--cpu", spec["cpu"], "--memory", spec["memory"], "--command", "python", "--args", "fetch.py", blob,
+            "--env-vars", f"STORAGE_ACCOUNT={cfg('SA', required=True)}", "CONTAINER=songs", f"AZURE_CLIENT_ID={identity_client_id()}",
+            "--query", "name", "-o", "tsv").strip().splitlines()[-1]
     st = wait_job(fjob, ex, 1200, f"download job for {os.path.basename(blob)}")
     if st != "Succeeded":
         raise AzError(f"download job ended with status {st}")
@@ -472,10 +479,11 @@ def cmd_song(a):
         return
 
     # 2) start the GPU job
-    gen, acr, sa, rg = cfg("GEN_JOB", "job-aimusic-gen"), cfg("ACR", required=True), cfg("SA", required=True), RG()
-    if not az_try("containerapp", "job", "show", "-n", gen, "-g", rg, "--query", "name", "-o", "tsv").strip():
-        die(f"job '{gen}' not found - run the one-time setup first:  bash infra/deploy.sh   (or  .\\infra\\deploy.ps1)")
-    cid = az("identity", "show", "-n", cfg("IDENTITY", "id-aimusic"), "-g", rg, "--query", "clientId", "-o", "tsv").strip()
+    gen, sa, rg = cfg("GEN_JOB", "job-aimusic-gen"), cfg("SA", required=True), RG()
+    spec = job_spec(gen)
+    if not spec:
+        die(f"job '{gen}' not found - run the one-time setup first:  terraform -chdir=infra/terraform init && terraform -chdir=infra/terraform apply")
+    cid = identity_client_id()
     seed = a.seed if a.seed is not None else random.randint(1, 99999)
     seeds = ",".join(str(seed + i) for i in range(count))
     variant = f"{a.model}_{'pure' if a.no_lm else 'lm'}"
@@ -493,8 +501,8 @@ def cmd_song(a):
     if bpm:
         env.append(f"BPM={int(bpm)}")
     info(f"Starting the GPU job: {variant}, {int(duration)} s, seeds {seeds} (GPU node start + image pull take ~6 min; expect ~13 min in total)")
-    ex = az("containerapp", "job", "start", "-n", gen, "-g", rg, "--image", f"{acr}.azurecr.io/{cfg('IMG_V15', 'aimusic-v15:v5')}",
-            "--container-name", "generator", "--cpu", "8", "--memory", "56Gi", "--env-vars", *env,
+    ex = az("containerapp", "job", "start", "-n", gen, "-g", rg, "--image", spec["image"], "--container-name", spec["name"],
+            "--cpu", spec["cpu"], "--memory", spec["memory"], "--env-vars", *env,
             "--query", "name", "-o", "tsv").strip().splitlines()[-1]
     info(f"  execution: {ex}")
     st = wait_job(gen, ex, 3700, "generation")
