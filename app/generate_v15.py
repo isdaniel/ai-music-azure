@@ -20,6 +20,8 @@ Environment variables
                      T4/Turing (compute capability < 8) gets float16 from ACE-Step, which overflows to NaN latents (upstream
                      issues #924/#927; the ACESTEP_DTYPE hint in the error text is NOT read by the code). "float32" converts
                      DiT / text encoder / VAE after init to avoid that.
+  OUT_PREFIX         web mode: also write <prefix>/song.mp3 + <prefix>/status.json ({"state":"done"|"failed"}) so the web API
+                     can find the result without reading logs
   STORAGE_ACCOUNT, CONTAINER, AZURE_CLIENT_ID
 """
 import base64, datetime, gc, io, json, os, subprocess, sys, time, traceback
@@ -52,6 +54,7 @@ LM_BACKEND = os.getenv("V15_LM_BACKEND", "pt")
 QUANT = os.getenv("V15_QUANT") or None
 DTYPE = os.getenv("V15_DTYPE", "float32")
 VARIANTS = [v.strip() for v in os.getenv("V15_VARIANTS", "turbo_lm").split(",") if v.strip()]
+OUT_PREFIX = (os.getenv("OUT_PREFIX") or "").strip("/")
 SEEDS = [int(x) for x in os.getenv("V15_SEEDS", "").split(",") if x.strip()] or [SEED]
 
 # turbo: guidance is baked into distillation (ignored), shift=3.0 recommended; sft/base use CFG ~7 and default shift 1.0
@@ -232,6 +235,8 @@ def main():
                         mp3 = pcm_to_mp3(pcm, sr)
                         item["mp3"] = base + ".mp3"
                         upload(item["mp3"], mp3)
+                        if OUT_PREFIX:
+                            upload(f"{OUT_PREFIX}/song.mp3", mp3)
                         log(f"uploaded {item['mp3']} {len(mp3)} bytes")
                     except Exception as e:                      # never lose the song because of the mp3 step
                         log(f"MP3_FAILED {tag}: {e!r}")
@@ -254,6 +259,11 @@ def main():
                 traceback.print_exc(); sys.stdout.flush()
                 gc.collect(); torch.cuda.empty_cache()
     log("SUMMARY " + json.dumps([r["tag"] for r in results]))
+    if OUT_PREFIX:
+        ok = bool(results and results[0].get("mp3"))
+        upload(f"{OUT_PREFIX}/status.json", json.dumps(
+            {"state": "done" if ok else "failed", "seconds": results[0]["seconds"] if results else None,
+             "bpm": results[0].get("bpm") if results else None, "gen_seconds": results[0].get("gen_seconds") if results else None}))
     if not results:
         sys.exit(1)
 

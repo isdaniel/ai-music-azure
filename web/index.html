@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>AI 音樂產生器</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+  <h1>AI 音樂產生器</h1>
+  <p class="lead">輸入一個想法，選擇風格，約 15–20 分鐘後得到一首完整的歌（歌詞＋人聲＋伴奏）。</p>
+
+  <form id="form" autocomplete="off">
+    <label class="field">
+      <span>邀請碼</span>
+      <input id="code" type="password" required maxlength="64" placeholder="向管理者索取">
+    </label>
+
+    <label class="field">
+      <span>歌曲想法</span>
+      <textarea id="idea" required minlength="2" maxlength="200" rows="3"
+        placeholder="例如：一首關於夜晚安靜下來的搖籃曲／雨天裡騎單車回家"></textarea>
+      <small><span id="count">0</span>/200</small>
+    </label>
+
+    <fieldset>
+      <legend>曲風</legend>
+      <div class="chips" id="genres"></div>
+    </fieldset>
+
+    <fieldset>
+      <legend>情緒（最多 3 個）</legend>
+      <div class="chips" id="moods"></div>
+    </fieldset>
+
+    <div class="row">
+      <fieldset>
+        <legend>人聲</legend>
+        <div class="chips" id="vocals"></div>
+      </fieldset>
+      <label class="field">
+        <span>歌詞語言</span>
+        <select id="language">
+          <option value="zh">中文</option>
+          <option value="en">English</option>
+          <option value="ja">日本語</option>
+          <option value="ko">한국어</option>
+          <option value="es">Español</option>
+        </select>
+      </label>
+      <label class="field">
+        <span>長度</span>
+        <select id="duration">
+          <option value="60">約 1 分鐘</option>
+          <option value="120">約 2 分鐘（較久）</option>
+        </select>
+      </label>
+    </div>
+
+    <label class="field">
+      <span>速度 BPM：<b id="bpmText">自動</b></span>
+      <input id="bpm" type="range" min="40" max="200" value="40" step="5">
+      <small>拉到最左 = 自動（由 AI 依情緒決定）。慢歌約 60–80，快歌約 120–160。</small>
+    </label>
+
+    <button id="go" type="submit">產生歌曲</button>
+    <p id="error" class="error" role="alert" hidden></p>
+  </form>
+
+  <section id="progress" hidden>
+    <h2 id="songTitle">處理中…</h2>
+    <div class="bar"><div id="barFill"></div></div>
+    <p id="stage"></p>
+    <p class="hint">可以關閉分頁，之後再開啟這個網址會自動接續。請勿重複送出。</p>
+  </section>
+
+  <section id="result" hidden>
+    <h2 id="resultTitle"></h2>
+    <audio id="player" controls preload="none"></audio>
+    <p><a id="download" download>下載 MP3</a> · <button id="again" type="button" class="link">再做一首</button></p>
+    <details open><summary>歌詞</summary><pre id="lyrics"></pre></details>
+    <details><summary>風格描述（給模型的提示）</summary><pre id="caption"></pre></details>
+  </section>
+
+  <footer>內容由 AI 生成，請勿用於侵權或誤導。歌曲連結為不公開的隨機網址，知道連結的人都能收聽。</footer>
+</main>
+<script src="config.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

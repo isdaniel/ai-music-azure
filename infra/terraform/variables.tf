@@ -53,3 +53,39 @@ variable "python_command" {
   type        = string
   default     = "python"
 }
+
+# ------------------------------------------------------------------------------------------------ web API (Azure Functions)
+variable "invite_codes" {
+  description = "Invite codes for the web API as a map: code => songs per day. Empty = nobody can generate. Put it in terraform.tfvars (git-ignored)."
+  type        = map(number)
+  default     = {}
+  sensitive   = true
+}
+
+variable "allowed_origins" {
+  description = "Browser origins allowed to call the API (CORS). Add http://localhost:8080 for local testing of the web page."
+  type        = list(string)
+  default     = ["https://isdaniel.github.io"]
+}
+
+variable "openai_account_name" {
+  description = "Existing Azure OpenAI / AI Foundry account used by the API to write lyrics."
+  type        = string
+}
+
+variable "openai_resource_group" {
+  description = "Resource group of that account."
+  type        = string
+}
+
+variable "openai_model" {
+  description = "Chat model deployment name in that account."
+  type        = string
+  default     = "gpt-5.4"
+}
+
+variable "max_concurrent_songs" {
+  description = "Songs that may run at the same time (each one occupies a T4 GPU for ~15 minutes). More requests get HTTP 429."
+  type        = number
+  default     = 1
+}

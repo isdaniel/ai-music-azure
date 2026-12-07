@@ -3,3 +3,8 @@
 # resource_group_name = "rg-aimusic"
 # name_prefix         = "aimusic"         # 3-12 lowercase letters/digits
 # python_command      = "python"          # use python3 on Linux/macOS
+
+# Web API (only needed if you deploy api/): existing Azure OpenAI account used for lyrics, and the invite codes (code = songs per day)
+# openai_account_name   = "<your-openai-account>"
+# openai_resource_group = "<its-resource-group>"
+# invite_codes = { "choose-a-hard-to-guess-string" = 3 }

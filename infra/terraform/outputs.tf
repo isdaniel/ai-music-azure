@@ -37,3 +37,8 @@ output "images" {
     fetch     = local.fetch_image
   }
 }
+
+output "api_url" {
+  description = "Base URL of the web API (put it into web/config.js)."
+  value       = "https://${azurerm_function_app_flex_consumption.api.default_hostname}"
+}
