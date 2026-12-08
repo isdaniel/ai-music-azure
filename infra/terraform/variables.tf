@@ -60,6 +60,11 @@ variable "invite_codes" {
   type        = map(number)
   default     = {}
   sensitive   = true
+
+  validation {
+    condition     = alltrue([for c, n in var.invite_codes : length(c) >= 12 && can(regex("^[A-Za-z0-9_-]+$", c)) && n >= 1])
+    error_message = "Invite codes must be at least 12 characters of letters, digits, - or _ (no commas or colons), and give at least 1 point per day."
+  }
 }
 
 variable "allowed_origins" {
@@ -87,5 +92,11 @@ variable "openai_model" {
 variable "max_concurrent_songs" {
   description = "Songs that may run at the same time (each one occupies a T4 GPU for ~15 minutes). More requests get HTTP 429."
   type        = number
-  default     = 1
+  default     = 50
+}
+
+variable "api_max_instances" {
+  description = "Maximum instances of the public API. Caps how far anonymous traffic can scale (and bill)."
+  type        = number
+  default     = 10
 }

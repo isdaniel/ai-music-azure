@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>如何自己寫歌詞 · AI 音樂產生器</title>
+  <link rel="stylesheet" href="style.css">
+  <style>
+    h2 { margin-top: 0; }
+    table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 15px; }
+    th, td { border: 1px solid var(--line); padding: 6px 10px; text-align: left; }
+    th { background: #0f1523; }
+    code { background: #0f1523; border: 1px solid var(--line); border-radius: 4px; padding: 1px 6px; }
+    .good { color: #8fe3a6; } .bad { color: var(--err); }
+    ul { padding-left: 20px; } li { margin: 4px 0; }
+  </style>
+</head>
+<body>
+<main>
+  <p><a href="index.html">← 回到產生器</a></p>
+  <h1>如何自己寫歌詞</h1>
+  <p class="lead">照著下面的規則寫，AI 會「一字不改」地照你的詞演唱。不確定怎麼寫，可以直接用文末的完整範例修改。</p>
+
+  <section>
+    <h2>1. 基本格式：一行一句，段落之間空一行</h2>
+    <ul>
+      <li>每一行就是一句要唱的詞，不要把整段詞寫成一長行。</li>
+      <li>不同段落（主歌、副歌…）之間空一行。</li>
+      <li>最多 4000 字，至少 2 行（實際上受「行數上限」限制更多，見下表）。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>2. 段落標籤（建議使用）</h2>
+    <p>用方括號標示段落，單獨放在一行：</p>
+    <table>
+      <tr><th>標籤</th><th>用途</th></tr>
+      <tr><td><code>[Intro]</code></td><td>前奏（可寫幾句輕聲的詞，或不寫詞）</td></tr>
+      <tr><td><code>[Verse]</code></td><td>主歌：鋪陳故事與情境</td></tr>
+      <tr><td><code>[Pre-Chorus]</code></td><td>導歌：進入副歌前的堆疊</td></tr>
+      <tr><td><code>[Chorus]</code></td><td>副歌：情感最強、最好記的一段</td></tr>
+      <tr><td><code>[Bridge]</code></td><td>橋段：轉折，換個角度或情緒</td></tr>
+      <tr><td><code>[Outro]</code></td><td>尾奏：收尾，通常很短</td></tr>
+    </table>
+    <p>標籤後面可以加<b>一個</b>簡短的演唱提示，例如 <code>[Chorus - soft]</code>、<code>[Bridge - whispered]</code>。不要堆疊多個提示。</p>
+    <p><b>不想自己標？</b>勾選「讓 AI 幫我加上段落標籤」即可。AI 只會插入標籤與空行，伺服器會逐字比對，只要有任何一個字被改，就會丟棄 AI 的版本、改用你的原文。如果你已經自己寫了標籤，就不會再被改動。</p>
+  </section>
+
+  <section>
+    <h2>3. 要寫幾行？依歌曲長度而定</h2>
+    <p>一行大約對應 8 秒的演唱。行數太少，後半首會只有伴奏；太多則節奏會很趕。</p>
+    <table>
+      <tr><th>歌曲長度</th><th>點數</th><th>建議行數</th><th>上限（超過會被拒絕）</th></tr>
+      <tr><td>約 1 分鐘</td><td>1</td><td>約 8 行</td><td>20 行</td></tr>
+      <tr><td>約 2 分鐘</td><td>2</td><td>約 15 行</td><td>40 行</td></tr>
+      <tr><td>約 3 分鐘</td><td>3</td><td>約 22 行</td><td>60 行</td></tr>
+      <tr><td>約 4 分鐘</td><td>4</td><td>約 30 行</td><td>80 行</td></tr>
+    </table>
+    <p>標籤行不計入行數。輸入歌詞時，頁面會即時顯示目前行數與建議。</p>
+  </section>
+
+  <section>
+    <h2>4. 讓歌詞更好唱的技巧</h2>
+    <ul>
+      <li><b>每行長度相近</b>：中文約 5–10 個字，同一位置的句子（例如每段第一行）字數盡量接近，旋律比較穩。</li>
+      <li><b>一行一口氣</b>：每一行要能一口氣唱完，不要太長。</li>
+      <li><b>副歌要重複</b>：副歌的文字完全相同地出現 2–3 次，最容易讓人記住。</li>
+      <li><b>用具體的畫面</b>：「把問號放進水面」比「我很迷惘」好唱也好聽；全曲圍繞一個核心意象。</li>
+      <li><b>情緒要一致</b>：安靜的歌詞搭配「輕柔」的風格；想要激昂，就選「振奮」或「搖滾」。</li>
+      <li><b>括號代表和聲</b>：<code>(啦啦啦)</code> 會被當成伴唱，請少量使用。</li>
+      <li><b>英文全大寫會唱得更大聲</b>，只在真的想強調時使用。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>5. 請避免</h2>
+    <ul>
+      <li class="bad">寫給 AI 的指令或舞台說明，例如「（此處轉調）」「請用女聲」：它們會被當成歌詞唱出來。想改變風格，請用頁面上的曲風、情緒、人聲選項。</li>
+      <li class="bad">網址、表情符號、很長的英文夾雜文字。</li>
+      <li class="bad">語言與選單不一致：歌詞是中文就請把「歌詞語言」選為中文。</li>
+      <li class="bad">貼上別人有版權的歌詞。送出前需要勾選「我確認這些歌詞是我自己寫的，或我有權使用」。</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>6. 完整範例（約 4 分鐘，26 行）</h2>
+    <p>在產生器選「我自己寫詞」，長度選 4 分鐘，曲風「抒情」、情緒「輕柔＋憂傷」、女聲、中文，即可得到這首歌。你可以直接複製後修改成自己的內容。</p>
+    <p><button type="button" id="copy" class="link">複製範例</button> · <button type="button" id="use" class="link">用這個範例回到產生器</button> <small id="copied"></small></p>
+    <pre id="example"></pre>
+  </section>
+
+  <footer>內容由 AI 生成，請勿用於侵權或誤導。</footer>
+</main>
+<script src="example.js"></script>
+<script>
+  const ex = window.LYRICS_EXAMPLE;
+  document.getElementById("example").textContent = ex;
+  document.getElementById("copy").addEventListener("click", async () => {
+    try { await navigator.clipboard.writeText(ex); document.getElementById("copied").textContent = "已複製"; }
+    catch (_) { document.getElementById("copied").textContent = "無法自動複製，請手動選取文字。"; }
+  });
+  document.getElementById("use").addEventListener("click", () => {
+    sessionStorage.setItem("useExample", "1");
+    location.href = "index.html";
+  });
+</script>
+</body>
+</html>

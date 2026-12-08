@@ -44,7 +44,9 @@ MOODS = {"gentle": "gentle, soft, calm", "uplifting": "uplifting, bright, hopefu
          "energetic": "energetic, driving", "dreamy": "dreamy, airy", "romantic": "romantic, warm", "epic": "epic, powerful"}
 VOCALS = {"male": "male vocal", "female": "female vocal", "instrumental": None}
 LANGS = {"en", "zh", "ja", "ko", "es"}
-DURATIONS = (60, 120)
+DURATIONS = (60, 120, 180, 240)      # each minute costs 1 point of the invite code's daily allowance
+MAX_LYRICS_CHARS = 4000
+TAG_LINE = briefmod.TAG_LINE
 
 
 class ApiError(Exception):
@@ -103,7 +105,7 @@ def arm(method, path, body=None):
 
 # ------------------------------------------------------------------------------------------------------ invite codes / quota
 def invite_limit(code):
-    """INVITE_CODES = 'code1:3,code2:10' -> songs per day for that code (None = unknown code)."""
+    """INVITE_CODES = 'code1:5,code2:10' -> points per day for that code (1 point = 1 minute of music) (None = unknown code)."""
     found = None
     for item in cfg("INVITE_CODES", "").split(","):
         c, _, n = item.strip().partition(":")
@@ -116,8 +118,35 @@ def quota_blob(code):
     return f"quota/{hashlib.sha256(code.encode()).hexdigest()[:20]}-{datetime.date.today():%Y%m%d}.json"
 
 
-def take_quota(code, limit):
-    """Atomically count one song for this code today (ETag compare-and-swap on a small blob)."""
+MAX_FAILS_PER_HOUR = 8
+
+
+def client_ip(req):
+    """The address Azure's front end saw. X-Forwarded-For may start with values the client made up; the platform appends the real one LAST."""
+    xff = req.headers.get("X-Forwarded-For", "")
+    last = xff.split(",")[-1].strip() if xff else ""
+    m = re.fullmatch(r"(\d+\.\d+\.\d+\.\d+):\d+", last) or re.fullmatch(r"\[([0-9a-fA-F:]+)\]:\d+", last)   # strip a port
+    return (m.group(1) if m else last) or "unknown"
+
+
+def fail_blob(ip):
+    return f"lockout/{hashlib.sha256(ip.encode()).hexdigest()[:20]}-{datetime.datetime.utcnow():%Y%m%d%H}.json"
+
+
+def check_lockout(ip):
+    data = get_json(fail_blob(ip))
+    if data and data.get("fails", 0) >= MAX_FAILS_PER_HOUR:
+        raise ApiError(429, "Too many wrong invite codes. Please wait an hour and try again.")
+
+
+def record_failure(ip):
+    name = fail_blob(ip)
+    data = get_json(name) or {"fails": 0}
+    put_json(name, {"fails": data.get("fails", 0) + 1})       # not atomic: a burst may under-count slightly, which is fine here
+
+
+def take_quota(code, limit, cost):
+    """Atomically spend `cost` points of this code's daily allowance (ETag compare-and-swap on a small blob)."""
     name = quota_blob(code)
     for _ in range(8):
         try:
@@ -125,25 +154,26 @@ def take_quota(code, limit):
             used, etag = json.loads(blob.readall())["used"], blob.properties.etag
         except ResourceNotFoundError:
             used, etag = 0, None
-        if used >= limit:
-            raise ApiError(429, f"Daily limit reached ({limit} songs per day for this invite code). Try again tomorrow.")
-        data = json.dumps({"used": used + 1}).encode()
+        if used + cost > limit:
+            raise ApiError(429, f"Not enough points today: this song costs {cost}, you have {max(0, limit - used)} left "
+                                f"(daily allowance {limit}; 1 point = 1 minute of music). Choose a shorter song or try tomorrow.")
+        data = json.dumps({"used": used + cost}).encode()
         try:
             if etag is None:
                 container().upload_blob(name, data, overwrite=False)
             else:
                 container().get_blob_client(name).upload_blob(data, overwrite=True, etag=etag, match_condition=MatchConditions.IfNotModified)
-            return used + 1
+            return used + cost
         except (ResourceExistsError, ResourceModifiedError):
             continue
     raise ApiError(503, "busy, please try again")
 
 
-def refund_quota(code):
+def refund_quota(code, cost):
     try:
         name = quota_blob(code)
         used = json.loads(container().download_blob(name).readall())["used"]
-        put_json(name, {"used": max(0, used - 1)})
+        put_json(name, {"used": max(0, used - cost)})
     except Exception:
         pass
 
@@ -154,8 +184,8 @@ def parse_request(body):
     idea = re.sub(r"\s+", " ", str(body.get("idea", ""))).strip()
     if not code:
         raise ApiError(401, "An invite code is required.")
-    if not 2 <= len(idea) <= 200:
-        raise ApiError(400, "Describe your song in 2-200 characters.")
+    if len(idea) > 200 or (len(idea) < 2 and not str(body.get("lyrics") or "").strip()):
+        raise ApiError(400, "Describe your song in 2-200 characters (or provide lyrics).")
     genre = body.get("genre") or "pop"
     moods = body.get("moods") or []
     vocal = body.get("vocal") or "female"
@@ -178,8 +208,27 @@ def parse_request(body):
             raise ApiError(400, "Invalid BPM.")
         if not 40 <= bpm <= 200:
             raise ApiError(400, "BPM must be between 40 and 200.")
+    lyrics = str(body.get("lyrics") or "").replace("\r\n", "\n").strip()
+    auto_tags = body.get("auto_tags", True) is not False
+    if lyrics:
+        if vocal == "instrumental":
+            raise ApiError(400, "Lyrics cannot be combined with an instrumental song.")
+        if body.get("rights") is not True:
+            raise ApiError(400, "Please confirm that you wrote these lyrics or have the right to use them.")
+        if len(lyrics) > MAX_LYRICS_CHARS:
+            raise ApiError(400, f"Lyrics are too long (max {MAX_LYRICS_CHARS} characters).")
+        lines = sung_lines(lyrics)
+        if lines < 2:
+            raise ApiError(400, "Please write at least 2 lines of lyrics.")
+        if lines > max(10, duration // 3):
+            raise ApiError(400, f"Too many lines ({lines}) for a {duration}-second song. Choose a longer length or shorten the lyrics "
+                                f"(about {max(4, duration // 8)} lines fit well).")
     tags = [GENRES[genre]] + [MOODS[m] for m in moods] + ([VOCALS[vocal]] if VOCALS[vocal] else [])
-    return dict(code=code, idea=idea, tags=tags, lang=lang, duration=duration, bpm=bpm, instrumental=vocal == "instrumental")
+    return dict(code=code, idea=idea, lyrics=lyrics, auto_tags=auto_tags, cost=duration // 60, tags=tags, lang=lang, duration=duration, bpm=bpm, instrumental=vocal == "instrumental")
+
+
+def sung_lines(lyrics):
+    return sum(1 for l in lyrics.splitlines() if l.strip() and not TAG_LINE.match(l))
 
 
 def b64(text):
@@ -198,7 +247,7 @@ def start_job(job, song_id, req, brief):
     bpm = req["bpm"] or brief.get("bpm")
     values = {"PROMPT": b64(brief["caption"]), "LYRICS": b64(brief["lyrics"]), "DURATION_SEC": req["duration"],
               "V15_SEEDS": random.randint(1, 2**31 - 1), "V15_VARIANTS": "turbo_lm", "V15_LANG": req["lang"],
-              "V15_INSTRUMENTAL": "1" if req["instrumental"] else "0", "V15_PARTS": "0", "OUT_PREFIX": f"web/{song_id}"}
+              "V15_INSTRUMENTAL": "1" if req["instrumental"] else "0", "V15_PARTS": "0", "V15_WAV": "0", "OUT_PREFIX": f"web/{song_id}"}
     if bpm:
         values["BPM"] = bpm
     env = keep + [{"name": k, "value": str(v)} for k, v in values.items()]
@@ -215,28 +264,37 @@ def create_song(req: func.HttpRequest) -> func.HttpResponse:
             body = req.get_json()
         except ValueError:
             raise ApiError(400, "Invalid JSON.")
+        ip = client_ip(req)
+        check_lockout(ip)                                                    # before anything else: a locked-out client learns nothing
         r = parse_request(body if isinstance(body, dict) else {})
         limit = invite_limit(r["code"])
         if limit is None:
+            record_failure(ip)
             time.sleep(1)                                                   # slow down code guessing a little
             raise ApiError(401, "Invalid invite code.")
         job = cfg("GEN_JOB")
         if running_executions(job) >= int(cfg("MAX_CONCURRENT", "1")):
             raise ApiError(429, "The GPU is busy with another song. Please try again in about 15 minutes.")
-        take_quota(r["code"], limit)
+        used = take_quota(r["code"], limit, r["cost"])
         try:
-            brief = briefmod.make_brief(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), token("https://cognitiveservices.azure.com/.default"),
-                                        r["idea"], r["tags"], r["duration"], r["lang"], r["instrumental"])
+            tok = token("https://cognitiveservices.azure.com/.default")
+            if r["lyrics"]:
+                brief = briefmod.make_brief_from_lyrics(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), tok, r["lyrics"], r["idea"], r["tags"],
+                                                        r["duration"], r["lang"], r["auto_tags"])
+            else:
+                brief = briefmod.make_brief(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), tok, r["idea"], r["tags"], r["duration"], r["lang"],
+                                            r["instrumental"])
             song_id = uuid.uuid4().hex
             execution = start_job(job, song_id, r, brief)
         except Exception:
-            refund_quota(r["code"])
+            refund_quota(r["code"], r["cost"])
             raise
         put_json(f"web/{song_id}/meta.json", {"id": song_id, "execution": execution, "created": time.time(), "title": brief["title"],
                                                 "caption": brief["caption"], "lyrics": brief["lyrics"], "bpm": brief.get("bpm"),
-                                                "duration": r["duration"], "idea": r["idea"]})
+                                                "duration": r["duration"], "idea": r["idea"], "own_lyrics": bool(r["lyrics"]),
+                                                "tags_added": brief.get("tags_added")})
         logging.info("song %s started (execution %s)", song_id, execution)
-        return reply({"id": song_id, "title": brief["title"]}, 202)
+        return reply({"id": song_id, "title": brief["title"], "cost": r["cost"], "remaining": limit - used}, 202)
     except briefmod.BriefError as e:
         return reply({"error": str(e)}, e.status)
     except ApiError as e:

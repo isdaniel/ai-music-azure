@@ -9,7 +9,7 @@
 <body>
 <main>
   <h1>AI 音樂產生器</h1>
-  <p class="lead">輸入一個想法，選擇風格，約 15–20 分鐘後得到一首完整的歌（歌詞＋人聲＋伴奏）。</p>
+  <p class="lead">輸入一個想法（或自己寫詞），選擇風格，約 10–15 分鐘後得到一首最長 4 分鐘的完整歌曲。每分鐘音樂 1 點，每天有固定點數。</p>
 
   <form id="form" autocomplete="off">
     <label class="field">
@@ -17,12 +17,42 @@
       <input id="code" type="password" required maxlength="64" placeholder="向管理者索取">
     </label>
 
+    <fieldset>
+      <legend>歌詞來源</legend>
+      <div class="chips" id="modes">
+        <label><input type="radio" name="mode" value="ai" checked><span>AI 幫我寫詞</span></label>
+        <label><input type="radio" name="mode" value="own"><span>我自己寫詞</span></label>
+      </div>
+    </fieldset>
+
     <label class="field">
-      <span>歌曲想法</span>
-      <textarea id="idea" required minlength="2" maxlength="200" rows="3"
+      <span id="ideaLabel">歌曲想法</span>
+      <textarea id="idea" maxlength="200" rows="3"
         placeholder="例如：一首關於夜晚安靜下來的搖籃曲／雨天裡騎單車回家"></textarea>
       <small><span id="count">0</span>/200</small>
     </label>
+
+    <div id="ownBox" hidden>
+      <label class="field">
+        <span>你的歌詞</span>
+        <textarea id="ownLyrics" maxlength="4000" rows="12"
+          placeholder="每行一句，段落之間空一行。可以用 [Verse]、[Chorus] 標示段落（也可以不寫，交給 AI 加）。"></textarea>
+        <small><span id="lyricStats">0 行</span> · <button type="button" class="link" id="template">插入空白範本</button> ·
+          <button type="button" class="link" id="example">插入完整範例</button></small>
+      </label>
+      <details class="tips">
+        <summary>怎麼寫？（30 秒重點）</summary>
+        <ul>
+          <li>一行一句，段落之間空一行；段落可用 <code>[Verse]</code> 主歌、<code>[Chorus]</code> 副歌、<code>[Bridge]</code> 橋段標示（不寫也行，勾下面的選項讓 AI 加）。</li>
+          <li>每 8 秒約 1 行：1 分鐘約 8 行、4 分鐘約 30 行。中文每行約 5–10 字，副歌文字重複 2–3 次最好記。</li>
+          <li>不要寫給 AI 的指令或舞台說明（會被唱出來），風格請用上方的選項。</li>
+          <li><a href="lyrics-guide.html" target="_blank" rel="noopener">看完整說明與範例 →</a></li>
+        </ul>
+      </details>
+      <p class="hint" id="lyricHint"></p>
+      <label class="check"><input type="checkbox" id="autoTags" checked> 讓 AI 幫我加上段落標籤（只加標籤，不會改動任何一個字）</label>
+      <label class="check"><input type="checkbox" id="rights"> 我確認這些歌詞是我自己寫的，或我有權使用</label>
+    </div>
 
     <fieldset>
       <legend>曲風</legend>
@@ -52,8 +82,10 @@
       <label class="field">
         <span>長度</span>
         <select id="duration">
-          <option value="60">約 1 分鐘</option>
-          <option value="120">約 2 分鐘（較久）</option>
+          <option value="60">約 1 分鐘（1 點）</option>
+          <option value="120">約 2 分鐘（2 點）</option>
+          <option value="180">約 3 分鐘（3 點）</option>
+          <option value="240">約 4 分鐘（4 點）</option>
         </select>
       </label>
     </div>
@@ -72,6 +104,7 @@
     <h2 id="songTitle">處理中…</h2>
     <div class="bar"><div id="barFill"></div></div>
     <p id="stage"></p>
+    <p class="hint" id="points"></p>
     <p class="hint">可以關閉分頁，之後再開啟這個網址會自動接續。請勿重複送出。</p>
   </section>
 
@@ -86,6 +119,7 @@
   <footer>內容由 AI 生成，請勿用於侵權或誤導。歌曲連結為不公開的隨機網址，知道連結的人都能收聽。</footer>
 </main>
 <script src="config.js"></script>
+<script src="example.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

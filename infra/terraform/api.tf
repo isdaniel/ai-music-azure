@@ -83,9 +83,10 @@ resource "azurerm_function_app_flex_consumption" "api" {
   storage_authentication_type       = "UserAssignedIdentity"
   storage_user_assigned_identity_id = azurerm_user_assigned_identity.api.id
 
+  https_only                = true # plain HTTP would send the invite code unencrypted
   runtime_name              = "python"
   runtime_version           = "3.11"
-  maximum_instance_count    = 40
+  maximum_instance_count    = var.api_max_instances
   instance_memory_in_mb     = 2048
   virtual_network_subnet_id = azurerm_subnet.func.id
   tags                      = var.tags

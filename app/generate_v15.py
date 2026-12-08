@@ -14,6 +14,7 @@ Environment variables
                        turbo_nolm / sft_nolm   LM first stage still rewrites caption + infers BPM (kept for A/B tests)
   BPM                optional int          V15_LANG      vocal language code, default "en" ("unknown" = auto-detect)
   V15_INSTRUMENTAL   "1" = no vocals       V15_MP3       "1" (default) also upload a 192 kbps MP3 (small => fast download)
+  V15_WAV            "1" (default) upload the lossless WAV; "0" = MP3 only (the web API uses this: a 4-minute WAV is ~46 MB)
   V15_PARTS          "1" (default) for songs > 90 s also upload 60 s WAV parts (lossless download is capped by log size)
   V15_LM_MODEL       default acestep-5Hz-lm-1.7B           V15_LM_BACKEND default "pt" (T4 has no flash-attn -> avoid vllm)
   V15_QUANT          "" (default) | int8_weight_only       V15_DTYPE      "float32" (default) | "auto"
@@ -49,6 +50,7 @@ LANG = os.getenv("V15_LANG") or "en"
 INSTRUMENTAL = os.getenv("V15_INSTRUMENTAL", "0") == "1"
 MAKE_MP3 = os.getenv("V15_MP3", "1") == "1"
 MAKE_PARTS = os.getenv("V15_PARTS", "1") == "1"
+MAKE_WAV = os.getenv("V15_WAV", "1") == "1" or not MAKE_MP3
 LM_MODEL = os.getenv("V15_LM_MODEL", "acestep-5Hz-lm-1.7B")
 LM_BACKEND = os.getenv("V15_LM_BACKEND", "pt")
 QUANT = os.getenv("V15_QUANT") or None
@@ -228,8 +230,11 @@ def main():
                 base = f"{date}/song-{run}-{tag}"
                 item = {"tag": tag, "variant": label, "seed": seed, "seconds": round(seconds, 1), "sr": sr, "wav": base + ".wav",
                         "mp3": None, "parts": []}
-                upload(item["wav"], pcm_to_wav(pcm, sr))
-                log(f"uploaded {item['wav']}")
+                if MAKE_WAV:
+                    upload(item["wav"], pcm_to_wav(pcm, sr))
+                    log(f"uploaded {item['wav']}")
+                else:
+                    item["wav"] = None
                 if MAKE_MP3:
                     try:
                         mp3 = pcm_to_mp3(pcm, sr)
@@ -240,7 +245,7 @@ def main():
                         log(f"uploaded {item['mp3']} {len(mp3)} bytes")
                     except Exception as e:                      # never lose the song because of the mp3 step
                         log(f"MP3_FAILED {tag}: {e!r}")
-                if MAKE_PARTS and seconds > 90:
+                if MAKE_PARTS and MAKE_WAV and seconds > 90:
                     seg = sr * 60
                     for i, k in enumerate(range(0, pcm.shape[0], seg), start=1):
                         part = f"{base}-part{i}.wav"

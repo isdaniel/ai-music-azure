@@ -30,3 +30,11 @@ audio { width:100%; margin:8px 0; }
 pre { white-space:pre-wrap; background:#0f1523; border:1px solid var(--line); border-radius:8px; padding:12px; font:inherit; }
 summary { cursor:pointer; font-weight:600; }
 footer { margin-top:24px; color:var(--mute); font-size:13px; }
+.check { display:block; margin:8px 0; }
+.check input { width:auto; margin-right:8px; }
+#ownBox { margin-bottom:8px; }
+.warn { color:#ffcf6b; }
+.tips { margin:8px 0 12px; padding:8px 12px; border:1px solid var(--line); border-radius:8px; background:#0f1523; }
+.tips ul { margin:8px 0 0; padding-left:20px; font-size:14px; }
+.tips li { margin:4px 0; }
+code { background:#0f1523; border:1px solid var(--line); border-radius:4px; padding:0 5px; }

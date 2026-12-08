@@ -49,6 +49,19 @@ def functions_registered(a):
     return r.returncode == 0 and "create_song" in r.stdout and "song_status" in r.stdout and "song_audio" in r.stdout
 
 
+# The Azure CLI zip deployment may write these two settings, each holding a storage ACCOUNT KEY connection string. This app uses
+# identity-based access only (AzureWebJobsStorage__accountName + managed identity), so they are unneeded secrets: remove them.
+KEY_SETTINGS = ["AzureWebJobsStorage", "DEPLOYMENT_STORAGE_CONNECTION_STRING"]
+
+
+def remove_key_settings(a):
+    r = run(["az", "functionapp", "config", "appsettings", "list", "-g", a.resource_group, "-n", a.app, "--query", "[].name", "-o", "tsv"], check=False)
+    present = [n for n in KEY_SETTINGS if n in r.stdout.split()]
+    if present:
+        run(["az", "functionapp", "config", "appsettings", "delete", "-g", a.resource_group, "-n", a.app, "--setting-names", *present, "-o", "none"])
+        print("removed key-based settings:", ", ".join(present), flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--resource-group", required=True)
@@ -61,12 +74,14 @@ def main():
     for attempt in range(3):               # right after creation the SCM site may need a minute (role assignments, VNet storage access)
         last = run(["az", "functionapp", "deployment", "source", "config-zip", "-g", a.resource_group, "-n", a.app, "--src", zip_path,
                     "-o", "none"], check=False)
-        if last.returncode == 0 or functions_registered(a):
-            # the CLI's final "fetch host key" health probe can fail on a VNet-integrated app even though the package is live
+        # On a VNet-integrated app the CLI's FINAL health probe ("Failed to fetch host key") fails although the package is live.
+        # Accept only that known message; any other error (e.g. HTTP 415/5xx) means the new code is NOT deployed.
+        if last.returncode == 0 or ("Failed to fetch host key" in last.stderr and "Deployment endpoint responded" in last.stderr + last.stdout):
+            remove_key_settings(a)
             print("deployed", flush=True)
             return
         time.sleep(45)
-    sys.exit(last.returncode)
+    sys.exit(last.returncode or 1)
 
 
 if __name__ == "__main__":
