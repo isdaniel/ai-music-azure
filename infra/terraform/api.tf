@@ -83,13 +83,14 @@ resource "azurerm_function_app_flex_consumption" "api" {
   storage_authentication_type       = "UserAssignedIdentity"
   storage_user_assigned_identity_id = azurerm_user_assigned_identity.api.id
 
-  https_only                = true # plain HTTP would send the invite code unencrypted
-  runtime_name              = "python"
-  runtime_version           = "3.11"
-  maximum_instance_count    = var.api_max_instances
-  instance_memory_in_mb     = 2048
-  virtual_network_subnet_id = azurerm_subnet.func.id
-  tags                      = var.tags
+  https_only                                     = true  # plain HTTP would send the invite code unencrypted
+  webdeploy_publish_basic_authentication_enabled = false # no shared publishing password; deployments use Entra credentials
+  runtime_name                                   = "python"
+  runtime_version                                = "3.11"
+  maximum_instance_count                         = var.api_max_instances
+  instance_memory_in_mb                          = 2048
+  virtual_network_subnet_id                      = azurerm_subnet.func.id
+  tags                                           = var.tags
 
   identity {
     type         = "UserAssigned"
@@ -117,6 +118,8 @@ resource "azurerm_function_app_flex_consumption" "api" {
     AI_ENDPOINT                      = data.azurerm_cognitive_account.openai.endpoint
     AI_MODEL                         = var.openai_model
     MAX_CONCURRENT                   = tostring(var.max_concurrent_songs)
+    LOCKOUT_MAX_FAILS                = tostring(var.lockout_max_fails)
+    LOCKOUT_RESET                    = var.lockout_reset
     INVITE_CODES                     = join(",", [for c, n in var.invite_codes : "${c}:${n}"])
   }
 

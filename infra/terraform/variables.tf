@@ -100,3 +100,20 @@ variable "api_max_instances" {
   type        = number
   default     = 10
 }
+
+variable "lockout_max_fails" {
+  description = "Wrong invite codes allowed per client IP and UTC hour before the API answers 429. Raise it temporarily (e.g. 1000) while testing."
+  type        = number
+  default     = 8
+
+  validation {
+    condition     = var.lockout_max_fails >= 1
+    error_message = "lockout_max_fails must be at least 1."
+  }
+}
+
+variable "lockout_reset" {
+  description = "Any string. Change it (e.g. to the current time) and apply to clear every existing invite-code lockout immediately."
+  type        = string
+  default     = ""
+}

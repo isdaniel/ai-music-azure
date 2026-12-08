@@ -118,7 +118,10 @@ def quota_blob(code):
     return f"quota/{hashlib.sha256(code.encode()).hexdigest()[:20]}-{datetime.date.today():%Y%m%d}.json"
 
 
-MAX_FAILS_PER_HOUR = 8
+# Both are app settings so they can be changed from Terraform without code edits:
+#   LOCKOUT_MAX_FAILS  wrong invite codes allowed per client IP and UTC hour (default 8)
+#   LOCKOUT_RESET      any string; changing it starts fresh counters for everybody (clears an existing lockout immediately)
+MAX_FAILS_PER_HOUR = int(os.environ.get("LOCKOUT_MAX_FAILS", "8"))
 
 
 def client_ip(req):
@@ -130,13 +133,14 @@ def client_ip(req):
 
 
 def fail_blob(ip):
-    return f"lockout/{hashlib.sha256(ip.encode()).hexdigest()[:20]}-{datetime.datetime.utcnow():%Y%m%d%H}.json"
+    key = f"{os.environ.get('LOCKOUT_RESET', '')}|{ip}"
+    return f"lockout/{hashlib.sha256(key.encode()).hexdigest()[:20]}-{datetime.datetime.utcnow():%Y%m%d%H}.json"
 
 
 def check_lockout(ip):
     data = get_json(fail_blob(ip))
     if data and data.get("fails", 0) >= MAX_FAILS_PER_HOUR:
-        raise ApiError(429, "Too many wrong invite codes. Please wait an hour and try again.")
+        raise ApiError(429, "Too many wrong invite codes from your network. Please try again in a while (the counter resets at the top of every hour, UTC).")
 
 
 def record_failure(ip):
@@ -246,7 +250,7 @@ def start_job(job, song_id, req, brief):
     keep = [e for e in spec.get("env", []) if e["name"] in ("STORAGE_ACCOUNT", "CONTAINER", "AZURE_CLIENT_ID")]
     bpm = req["bpm"] or brief.get("bpm")
     values = {"PROMPT": b64(brief["caption"]), "LYRICS": b64(brief["lyrics"]), "DURATION_SEC": req["duration"],
-              "V15_SEEDS": random.randint(1, 2**31 - 1), "V15_VARIANTS": "turbo_lm", "V15_LANG": req["lang"],
+              "V15_SEEDS": random.randint(1, 2**31 - 1), "V15_VARIANTS": "sft_lm", "V15_LANG": req["lang"],
               "V15_INSTRUMENTAL": "1" if req["instrumental"] else "0", "V15_PARTS": "0", "V15_WAV": "0", "OUT_PREFIX": f"web/{song_id}"}
     if bpm:
         values["BPM"] = bpm

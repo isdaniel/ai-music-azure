@@ -5,7 +5,7 @@ const GENRES = { pop: "流行", rock: "搖滾", folk: "民謠", ballad: "抒情"
 const MOODS = { gentle: "輕柔", uplifting: "振奮", melancholic: "憂傷", energetic: "活力", dreamy: "夢幻", romantic: "浪漫", epic: "壯闊" };
 const VOCALS = { female: "女聲", male: "男聲", instrumental: "純音樂" };
 // measured: 60 s song = 8.8 min, 240 s song = 11.3 min (GPU node start ~6-7 min + generation)
-const expectedSeconds = (d) => 8 * 60 + d;
+const expectedSeconds = (d) => 8 * 60 + 2 * d; // sft_lm; estimate, 4-min case not measured
 const TEMPLATE = ["[Verse]", "第一行歌詞", "第二行歌詞", "第三行歌詞", "第四行歌詞", "", "[Chorus]", "副歌第一行", "副歌第二行", "副歌第三行", "副歌第四行", "",
                   "[Verse]", "第二段第一行", "第二段第二行", "第二段第三行", "第二段第四行", "", "[Chorus]", "副歌第一行", "副歌第二行", "副歌第三行", "副歌第四行"].join("\n");
 
@@ -55,6 +55,10 @@ function refreshLyrics() {
   if (n < ideal * 0.5) { hint.textContent = `${d / 60} 分鐘的歌建議約 ${ideal} 行，目前偏少，歌曲後段可能只有伴奏。`; hint.classList.add("warn"); }
   else if (n > ideal * 1.6) { hint.textContent = `${d / 60} 分鐘的歌建議約 ${ideal} 行，目前偏多，節奏會很趕。可改選更長的時間。`; hint.classList.add("warn"); }
   else hint.textContent = `行數合適（建議約 ${ideal} 行）。`;
+  if (d >= 120 && !/\[\s*outro/i.test($("ownLyrics").value)) {
+    hint.textContent += " 建議在結尾加上 [Outro] 段（可只寫一兩句），歌曲才會有完整的收尾。";
+    hint.classList.add("warn");
+  }
 }
 function putLyrics(text) {
   if (!$("ownLyrics").value.trim() || confirm("要用它取代目前的內容嗎？")) { $("ownLyrics").value = text; refreshLyrics(); }

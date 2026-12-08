@@ -74,9 +74,12 @@ def main():
     for attempt in range(3):               # right after creation the SCM site may need a minute (role assignments, VNet storage access)
         last = run(["az", "functionapp", "deployment", "source", "config-zip", "-g", a.resource_group, "-n", a.app, "--src", zip_path,
                     "-o", "none"], check=False)
-        # On a VNet-integrated app the CLI's FINAL health probe ("Failed to fetch host key") fails although the package is live.
+        # On this app the CLI's FINAL health probe fails ("Failed to fetch host key" / "Deployment was successful but the app appears
+        # to be unhealthy") although the package is live (the host cannot use AzureWebJobsStorage health checks, see summary report).
         # Accept only that known message; any other error (e.g. HTTP 415/5xx) means the new code is NOT deployed.
-        if last.returncode == 0 or ("Failed to fetch host key" in last.stderr and "Deployment endpoint responded" in last.stderr + last.stdout):
+        known_probe_failure = ("Deployment endpoint responded" in last.stderr + last.stdout) and (
+            "Failed to fetch host key" in last.stderr or "Deployment was successful but the app appears to be unhealthy" in last.stderr)
+        if last.returncode == 0 or known_probe_failure:
             remove_key_settings(a)
             print("deployed", flush=True)
             return
