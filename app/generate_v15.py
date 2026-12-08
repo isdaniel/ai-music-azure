@@ -25,7 +25,7 @@ Environment variables
                      can find the result without reading logs
   STORAGE_ACCOUNT, CONTAINER, AZURE_CLIENT_ID
 """
-import base64, datetime, gc, io, json, os, subprocess, sys, time, traceback
+import base64, datetime, gc, io, json, os, signal, socket, subprocess, sys, threading, time, traceback
 
 import numpy as np
 import torch
@@ -144,7 +144,47 @@ def describe(h):
     return out
 
 
+FINISHED = threading.Event()      # set right before the final status.json is written
+
+
+def progress(stage):
+    """Tell the web API where this job is (loading models / generating) so it can show real progress. Never fails the job."""
+    if OUT_PREFIX:
+        try:
+            upload(f"{OUT_PREFIX}/progress.json", json.dumps({"stage": stage, "ts": time.time()}))
+        except Exception as e:
+            log(f"progress({stage}) not written: {e!r}")
+
+
+def install_sigterm_guard():
+    """When the platform stops this replica (scale-in, deploy, node maintenance) it sends SIGTERM and kills us ~30 s later.
+    The main thread is usually inside a long GPU call, so a normal Python signal handler would not run in time. Instead the C-level
+    handler writes a byte to a socket (set_wakeup_fd) and a watcher thread reacts at once: it records state=failed so the API can
+    refund the points immediately, then exits."""
+    if not OUT_PREFIX:
+        return
+    rd, wr = socket.socketpair()
+    wr.setblocking(False)
+    signal.set_wakeup_fd(wr.fileno())
+    signal.signal(signal.SIGTERM, lambda *_: None)          # a Python-level handler must exist for the wakeup fd to be used
+
+    def watch():
+        while True:
+            data = rd.recv(16)
+            if signal.SIGTERM in data and not FINISHED.is_set():
+                FINISHED.set()
+                log("SIGTERM received: marking the song as failed")
+                try:
+                    upload(f"{OUT_PREFIX}/status.json", json.dumps({"state": "failed", "reason": "terminated"}))
+                except Exception as e:
+                    log(f"could not write status on SIGTERM: {e!r}")
+                os._exit(143)
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def main():
+    install_sigterm_guard()
+    progress("loading")
     from acestep.handler import AceStepHandler
     from acestep.llm_inference import LLMHandler
     from acestep.inference import GenerationParams, GenerationConfig, generate_music
@@ -209,6 +249,7 @@ def main():
         for seed in SEEDS:
             tag = f"{label}_s{seed}"
             t1 = time.time()
+            progress("generating")
             try:
                 cot = cfg.get("cot", True)
                 params = GenerationParams(
@@ -265,6 +306,7 @@ def main():
                 gc.collect(); torch.cuda.empty_cache()
     log("SUMMARY " + json.dumps([r["tag"] for r in results]))
     if OUT_PREFIX:
+        FINISHED.set()
         ok = bool(results and results[0].get("mp3"))
         upload(f"{OUT_PREFIX}/status.json", json.dumps(
             {"state": "done" if ok else "failed", "seconds": results[0]["seconds"] if results else None,

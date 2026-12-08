@@ -85,6 +85,20 @@ def get_json(name):
         return None
 
 
+def get_json_etag(name):
+    try:
+        blob = container().download_blob(name)
+        return json.loads(blob.readall()), blob.properties.etag
+    except ResourceNotFoundError:
+        return None, None
+
+
+def cas_json(name, obj, etag):
+    """Overwrite only if nobody changed the blob since we read it (raises ResourceModifiedError otherwise)."""
+    container().get_blob_client(name).upload_blob(json.dumps(obj, ensure_ascii=False).encode("utf-8"), overwrite=True, etag=etag,
+                                                  match_condition=MatchConditions.IfNotModified)
+
+
 def token(scope):
     return _cred.get_token(scope).token
 
@@ -149,37 +163,46 @@ def record_failure(ip):
     put_json(name, {"fails": data.get("fails", 0) + 1})       # not atomic: a burst may under-count slightly, which is fine here
 
 
-def take_quota(code, limit, cost):
-    """Atomically spend `cost` points of this code's daily allowance (ETag compare-and-swap on a small blob)."""
+def take_quota(code, limit, cost, song_id):
+    """Spend `cost` points of this code's daily allowance (ETag compare-and-swap). Idempotent per song id: charging the same song
+    twice (a retried request) takes nothing the second time. The blob records which song took how many points."""
     name = quota_blob(code)
     for _ in range(8):
-        try:
-            blob = container().download_blob(name)
-            used, etag = json.loads(blob.readall())["used"], blob.properties.etag
-        except ResourceNotFoundError:
-            used, etag = 0, None
+        data, etag = get_json_etag(name)
+        used, songs = (data or {}).get("used", 0), (data or {}).get("songs", {})
+        if song_id in songs:
+            return used
         if used + cost > limit:
             raise ApiError(429, f"Not enough points today: this song costs {cost}, you have {max(0, limit - used)} left "
                                 f"(daily allowance {limit}; 1 point = 1 minute of music). Choose a shorter song or try tomorrow.")
-        data = json.dumps({"used": used + cost}).encode()
+        new = {"used": used + cost, "songs": {**songs, song_id: cost}}
         try:
             if etag is None:
-                container().upload_blob(name, data, overwrite=False)
+                container().upload_blob(name, json.dumps(new).encode(), overwrite=False)
             else:
-                container().get_blob_client(name).upload_blob(data, overwrite=True, etag=etag, match_condition=MatchConditions.IfNotModified)
+                cas_json(name, new, etag)
             return used + cost
         except (ResourceExistsError, ResourceModifiedError):
             continue
     raise ApiError(503, "busy, please try again")
 
 
-def refund_quota(code, cost):
-    try:
-        name = quota_blob(code)
-        used = json.loads(container().download_blob(name).readall())["used"]
-        put_json(name, {"used": max(0, used - cost)})
-    except Exception:
-        pass
+def refund_quota(blob_name, song_id):
+    """Give back what this song took. Safe to call any number of times: only the first call after a charge changes anything."""
+    for _ in range(8):
+        try:
+            data, etag = get_json_etag(blob_name)
+            songs = (data or {}).get("songs", {})
+            if song_id not in songs:
+                return
+            cost = songs.pop(song_id)
+            cas_json(blob_name, {"used": max(0, data["used"] - cost), "songs": songs}, etag)
+            return
+        except ResourceModifiedError:
+            continue
+        except Exception:
+            logging.exception("refund failed for %s", song_id)
+            return
 
 
 # ------------------------------------------------------------------------------------------------------ request parsing
@@ -261,6 +284,21 @@ def start_job(job, song_id, req, brief):
 
 
 # ------------------------------------------------------------------------------------------------------ routes
+LEASE_SECONDS = 120          # a start attempt that has been silent this long is considered dead and may be taken over
+STARTING_TIMEOUT = 600       # a song that never got a job within this time is failed and refunded
+
+
+def song_id_for(code, request_id):
+    """The same invite code + request id always gives the same song id, which is what makes a retried POST harmless."""
+    return hashlib.sha256(f"{code}|{request_id}".encode()).hexdigest()[:32]
+
+
+def started_reply(meta, limit, code):
+    data, _ = get_json_etag(quota_blob(code))
+    return reply({"id": meta["id"], "title": meta.get("title", ""), "cost": meta["cost"],
+                  "remaining": limit - (data or {}).get("used", 0), "duplicate": True}, 202)
+
+
 @app.route(route="songs", methods=["POST"])
 def create_song(req: func.HttpRequest) -> func.HttpResponse:
     try:
@@ -268,35 +306,75 @@ def create_song(req: func.HttpRequest) -> func.HttpResponse:
             body = req.get_json()
         except ValueError:
             raise ApiError(400, "Invalid JSON.")
+        body = body if isinstance(body, dict) else {}
         ip = client_ip(req)
         check_lockout(ip)                                                    # before anything else: a locked-out client learns nothing
-        r = parse_request(body if isinstance(body, dict) else {})
+        r = parse_request(body)
         limit = invite_limit(r["code"])
         if limit is None:
             record_failure(ip)
             time.sleep(1)                                                   # slow down code guessing a little
             raise ApiError(401, "Invalid invite code.")
-        job = cfg("GEN_JOB")
-        if running_executions(job) >= int(cfg("MAX_CONCURRENT", "1")):
-            raise ApiError(429, "The GPU is busy with another song. Please try again in about 15 minutes.")
-        used = take_quota(r["code"], limit, r["cost"])
+        rid = str(body.get("request_id") or "")
+        if not re.fullmatch(r"[0-9a-f]{32}", rid):
+            rid = uuid.uuid4().hex                                          # old clients: no idempotency, still works
+        song_id = song_id_for(r["code"], rid)
+        meta_name = f"web/{song_id}/meta.json"
+
+        # 1. write the record first. If it already exists this is a retry of an earlier request.
+        meta, etag = get_json_etag(meta_name)
+        retry = meta is not None
+        if meta is None:
+            job = cfg("GEN_JOB")
+            if running_executions(job) >= int(cfg("MAX_CONCURRENT", "1")):
+                raise ApiError(429, "The GPU is busy with another song. Please try again in about 15 minutes.")
+            meta = {"id": song_id, "state": "starting", "created": time.time(), "attempt": time.time(), "cost": r["cost"],
+                    "quota": quota_blob(r["code"]), "duration": r["duration"], "idea": r["idea"], "own_lyrics": bool(r["lyrics"])}
+            try:
+                container().upload_blob(meta_name, json.dumps(meta, ensure_ascii=False).encode("utf-8"), overwrite=False)
+            except ResourceExistsError:
+                meta, etag = get_json_etag(meta_name)                      # lost a race with an identical request
+                retry = True
+        if retry:
+            if meta["state"] == "started":
+                return started_reply(meta, limit, r["code"])
+            if meta["state"] == "failed":
+                return reply({"id": song_id, "error": "Generation failed. Please try again."}, 409)
+            busy = reply({"id": song_id, "title": meta.get("title", ""), "cost": meta["cost"], "duplicate": True}, 202)
+            if time.time() - meta["attempt"] < LEASE_SECONDS:
+                return busy
+            meta["attempt"] = time.time()                                    # take over a dead attempt; only one retry can win
+            try:
+                cas_json(meta_name, meta, etag)
+            except ResourceModifiedError:
+                return busy
+
+        # 2. take the points (idempotent per song), 3. write the brief, 4. start the job, 5. mark started
         try:
-            tok = token("https://cognitiveservices.azure.com/.default")
-            if r["lyrics"]:
-                brief = briefmod.make_brief_from_lyrics(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), tok, r["lyrics"], r["idea"], r["tags"],
-                                                        r["duration"], r["lang"], r["auto_tags"])
-            else:
-                brief = briefmod.make_brief(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), tok, r["idea"], r["tags"], r["duration"], r["lang"],
-                                            r["instrumental"])
-            song_id = uuid.uuid4().hex
-            execution = start_job(job, song_id, r, brief)
+            used = take_quota(r["code"], limit, r["cost"], song_id)
+            if "brief" not in meta:
+                tok = token("https://cognitiveservices.azure.com/.default")
+                if r["lyrics"]:
+                    brief = briefmod.make_brief_from_lyrics(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), tok, r["lyrics"], r["idea"], r["tags"],
+                                                            r["duration"], r["lang"], r["auto_tags"])
+                else:
+                    brief = briefmod.make_brief(cfg("AI_ENDPOINT"), cfg("AI_MODEL"), tok, r["idea"], r["tags"], r["duration"], r["lang"],
+                                                r["instrumental"])
+                meta.update(brief=brief, title=brief["title"], attempt=time.time())
+                put_json(meta_name, meta)                                    # a retry after a crash reuses this brief
+            brief = meta["brief"]
+            execution = start_job(cfg("GEN_JOB"), song_id, r, brief)
         except Exception:
-            refund_quota(r["code"], r["cost"])
+            refund_quota(meta["quota"], song_id)
+            try:
+                container().delete_blob(meta_name)                           # nothing was started: let the retry begin cleanly
+            except Exception:
+                pass
             raise
-        put_json(f"web/{song_id}/meta.json", {"id": song_id, "execution": execution, "created": time.time(), "title": brief["title"],
-                                                "caption": brief["caption"], "lyrics": brief["lyrics"], "bpm": brief.get("bpm"),
-                                                "duration": r["duration"], "idea": r["idea"], "own_lyrics": bool(r["lyrics"]),
-                                                "tags_added": brief.get("tags_added")})
+        meta.pop("brief", None)
+        meta.update(state="started", execution=execution, caption=brief["caption"], lyrics=brief["lyrics"], bpm=brief.get("bpm"),
+                    tags_added=brief.get("tags_added"))
+        put_json(meta_name, meta)
         logging.info("song %s started (execution %s)", song_id, execution)
         return reply({"id": song_id, "title": brief["title"], "cost": r["cost"], "remaining": limit - used}, 202)
     except briefmod.BriefError as e:
@@ -306,6 +384,46 @@ def create_song(req: func.HttpRequest) -> func.HttpResponse:
     except Exception:
         logging.exception("create_song failed")
         return reply({"error": "Something went wrong. Please try again."}, 500)
+
+
+# ------------------------------------------------------------------------------------------------------ time estimates
+def default_expected(duration):
+    """Fallback until real songs of this length have finished: ~7 min GPU start + LLM, then ~2.8 s of work per second of music (sft_lm)."""
+    return int(7 * 60 + 2.8 * duration)
+
+
+def median(xs):
+    xs = sorted(xs)
+    return xs[len(xs) // 2] if len(xs) % 2 else (xs[len(xs) // 2 - 1] + xs[len(xs) // 2]) / 2
+
+
+def stats_for(duration):
+    data = get_json(f"stats/dur{duration}.json") or {}
+    return data.get("totals", []), data.get("gens", [])
+
+
+def expected_for(duration):
+    """Median of the last real end-to-end times for songs of this length; the fallback formula until there is data."""
+    totals, gens = stats_for(duration)
+    return (int(median(totals)) if totals else default_expected(duration)), (int(median(gens)) if gens else None), len(totals)
+
+
+def record_stats(duration, total, gen):
+    name = f"stats/dur{duration}.json"
+    for _ in range(5):
+        data, etag = get_json_etag(name)
+        data = data or {"totals": [], "gens": []}
+        data["totals"] = (data.get("totals", []) + [int(total)])[-10:]
+        if gen:
+            data["gens"] = (data.get("gens", []) + [int(gen)])[-10:]
+        try:
+            if etag is None:
+                container().upload_blob(name, json.dumps(data).encode(), overwrite=False)
+            else:
+                cas_json(name, data, etag)
+            return
+        except (ResourceExistsError, ResourceModifiedError):
+            continue
 
 
 def valid_id(song_id):
@@ -319,19 +437,39 @@ def song_status(req: func.HttpRequest) -> func.HttpResponse:
         meta = get_json(f"web/{song_id}/meta.json") if valid_id(song_id) else None
         if not meta:
             raise ApiError(404, "Unknown song.")
-        out = {"id": song_id, "title": meta["title"], "lyrics": meta["lyrics"], "caption": meta["caption"], "bpm": meta.get("bpm"),
-               "elapsed": int(time.time() - meta["created"])}
+        out = {"id": song_id, "title": meta.get("title", ""), "lyrics": meta.get("lyrics", ""), "caption": meta.get("caption", ""),
+               "bpm": meta.get("bpm"), "elapsed": int(time.time() - meta["created"])}
         done = get_json(f"web/{song_id}/status.json")
+        duration = meta.get("duration") or 60
+        out["expected"], out["gen_expected"], _ = expected_for(duration)
         if done:
             out.update(state="done" if done.get("state") == "done" else "failed", seconds=done.get("seconds"))
+            if out["state"] == "done" and not meta.get("stats_recorded"):
+                try:                                                         # learn from this song: total = time until the job wrote status.json
+                    finished = container().get_blob_client(f"web/{song_id}/status.json").get_blob_properties().last_modified.timestamp()
+                    record_stats(duration, finished - meta["created"], done.get("gen_seconds"))
+                    meta["stats_recorded"] = True
+                    put_json(f"web/{song_id}/meta.json", meta)
+                except Exception:
+                    logging.exception("could not record stats")
+        elif meta.get("state") == "failed":
+            out["state"] = "failed"
+        elif not meta.get("execution"):                                      # the start request never finished
+            out["state"] = "failed" if out["elapsed"] > STARTING_TIMEOUT else "queued"
         else:
             status = (arm("GET", f"jobs/{cfg('GEN_JOB')}/executions/{meta['execution']}").get("properties") or {}).get("status")
             if status in ("Failed", "Stopped", "Degraded") or (status == "Succeeded" and out["elapsed"] > 60):
                 out["state"] = "failed"
             else:
                 out["state"] = "running" if out["elapsed"] > 30 else "queued"
+                prog = get_json(f"web/{song_id}/progress.json") or {}
+                out["stage"] = prog.get("stage", "starting")                 # starting (GPU node) -> loading (models) -> generating
+                if prog.get("stage") == "generating":
+                    out["gen_elapsed"] = int(time.time() - prog["ts"])
         if out["state"] == "failed":
             out["error"] = "Generation failed. Please try again."
+            if meta.get("quota"):
+                refund_quota(meta["quota"], song_id)                         # idempotent: the points come back exactly once
         return reply(out)
     except ApiError as e:
         return reply({"error": e.msg}, e.status)

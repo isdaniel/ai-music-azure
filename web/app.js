@@ -4,8 +4,8 @@ const GENRES = { pop: "流行", rock: "搖滾", folk: "民謠", ballad: "抒情"
                  classical: "管弦", hiphop: "嘻哈", country: "鄉村", rnb: "R&B" };
 const MOODS = { gentle: "輕柔", uplifting: "振奮", melancholic: "憂傷", energetic: "活力", dreamy: "夢幻", romantic: "浪漫", epic: "壯闊" };
 const VOCALS = { female: "女聲", male: "男聲", instrumental: "純音樂" };
-// measured: 60 s song = 8.8 min, 240 s song = 11.3 min (GPU node start ~6-7 min + generation)
-const expectedSeconds = (d) => 8 * 60 + 2 * d; // sft_lm; estimate, 4-min case not measured
+// Fallback only: the API sends `expected` (median of real finished songs of the same length) and a `stage` from the GPU job.
+const expectedSeconds = (d) => 7 * 60 + 2.8 * d;
 const TEMPLATE = ["[Verse]", "第一行歌詞", "第二行歌詞", "第三行歌詞", "第四行歌詞", "", "[Chorus]", "副歌第一行", "副歌第二行", "副歌第三行", "副歌第四行", "",
                   "[Verse]", "第二段第一行", "第二段第二行", "第二段第三行", "第二段第四行", "", "[Chorus]", "副歌第一行", "副歌第二行", "副歌第三行", "副歌第四行"].join("\n");
 
@@ -86,14 +86,25 @@ $("form").addEventListener("submit", async (e) => {
   $("go").disabled = true;
   localStorage.setItem("code", $("code").value.trim());
   const body = {
+    request_id: crypto.randomUUID().replaceAll("-", ""),      // same id on every retry of this click => the server never starts or charges twice
     code: $("code").value.trim(), idea: $("idea").value.trim(), genre: checked("#genres")[0], moods: checked("#moods"),
     vocal: checked("#vocals")[0], language: $("language").value, duration: Number($("duration").value),
     ...(mode() === "own" ? { lyrics: $("ownLyrics").value, auto_tags: $("autoTags").checked, rights: $("rights").checked } : {}),
     bpm: $("bpm").value === "40" ? null : Number($("bpm").value),
   };
   try {
-    const r = await fetch(api("/api/songs"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
-    const data = await r.json().catch(() => ({}));
+    let r, data;
+    for (let attempt = 1; ; attempt++) {                     // a deploy or a network blip may cut the request: retry with the SAME request_id
+      try {
+        r = await fetch(api("/api/songs"), { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+        data = await r.json().catch(() => ({}));
+        if (r.status < 500 || attempt >= 4) break;
+      } catch (e) {
+        if (attempt >= 4) throw e;
+      }
+      $("error").textContent = "";
+      await new Promise((ok) => setTimeout(ok, attempt * 3000));
+    }
     if (!r.ok) throw new Error(data.error || `發生錯誤（${r.status}）`);
     localStorage.setItem("song", JSON.stringify({ id: data.id, duration: body.duration, remaining: data.remaining }));
     location.hash = data.id;
@@ -108,20 +119,30 @@ function track(id, duration, remaining) {
   show("form", false); show("result", false); show("progress", true);
   $("points").textContent = remaining === undefined ? "" : `今天還剩 ${remaining} 點。`;
   clearInterval(timer);
+  let misses = 0;
   const tick = async () => {
     try {
       const r = await fetch(api(`/api/songs/${id}`));
       const s = await r.json();
-      if (!r.ok) { clearInterval(timer); return finish(null, s.error || "找不到這首歌"); }
+      if (r.status === 404) { clearInterval(timer); return finish(null, s.error || "找不到這首歌"); }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);        // 5xx during a deploy: treat like a dropped connection
+      misses = 0;
       $("songTitle").textContent = s.title ? `《${s.title}》製作中` : "製作中";
-      const total = expectedSeconds(duration || 60);
+      const total = s.expected || expectedSeconds(duration || 60);
       $("barFill").style.width = Math.min(95, (s.elapsed / total) * 100) + "%";
       const m = Math.floor(s.elapsed / 60);
-      $("stage").textContent = s.state === "queued" ? `已送出，正在啟動 GPU…（已 ${m} 分鐘）`
-        : `AI 正在作曲與演唱…（已 ${m} 分鐘，預計約 ${Math.round(total / 60)} 分鐘）`;
+      const left = Math.max(0, total - s.elapsed);
+      const eta = left > 90 ? `預計還需約 ${Math.round(left / 60)} 分鐘` : "快好了";
+      $("stage").textContent = s.state === "queued" || s.stage === "starting" ? `已送出，正在啟動 GPU…（已 ${m} 分鐘，${eta}）`
+        : s.stage === "loading" ? `GPU 已啟動，正在載入模型…（已 ${m} 分鐘，${eta}）`
+        : s.elapsed > total * 1.15 ? `AI 正在作曲與演唱…（已 ${m} 分鐘，比預期久一些，請再稍候；歌曲不會遺失）`
+        : `AI 正在作曲與演唱…（已 ${m} 分鐘，${eta}）`;
       if (s.state === "done") { clearInterval(timer); finish(s); }
       if (s.state === "failed") { clearInterval(timer); finish(null, s.error || "產生失敗，請重試。"); }
-    } catch (_) { /* transient network error: keep polling */ }
+    } catch (_) {
+      misses++;                                              // transient error: keep polling, only say something after several in a row
+      if (misses >= 4) $("stage").textContent = "重新連線中…（歌曲仍在製作，不會遺失）";
+    }
   };
   tick();
   timer = setInterval(tick, 15000);

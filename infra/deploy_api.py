@@ -62,6 +62,14 @@ def remove_key_settings(a):
         print("removed key-based settings:", ", ".join(present), flush=True)
 
 
+def set_rolling_update(a):
+    """Flex Consumption: drain and replace instances in batches instead of restarting them all (no downtime, running requests finish).
+    Not available in the azurerm provider yet, so it is set here (needs az CLI >= 2.87). Failure is only a warning."""
+    r = run(["az", "functionapp", "update-strategy", "config", "set", "-g", a.resource_group, "-n", a.app, "--type", "RollingUpdate",
+             "-o", "none"], check=False)
+    print("update strategy: RollingUpdate" if r.returncode == 0 else f"WARNING: could not set RollingUpdate ({r.stderr.strip()[:200]})", flush=True)
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--resource-group", required=True)
@@ -70,6 +78,7 @@ def main():
     a = ap.parse_args()
     zip_path = os.path.join(tempfile.gettempdir(), f"{a.app}.zip")
     build(os.path.abspath(a.source), zip_path)
+    set_rolling_update(a)
     last = None
     for attempt in range(3):               # right after creation the SCM site may need a minute (role assignments, VNet storage access)
         last = run(["az", "functionapp", "deployment", "source", "config-zip", "-g", a.resource_group, "-n", a.app, "--src", zip_path,
