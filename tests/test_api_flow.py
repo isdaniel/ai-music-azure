@@ -33,8 +33,17 @@ class FakeContainer:
         self.blobs[name] = (data, f"e{next(self.ver)}")
 
     def get_blob_client(self, name):
+        def props():
+            if name not in self.blobs:
+                raise ResourceNotFoundError("nf")
+            return types.SimpleNamespace(size=len(self.blobs[name][0]))
+
+        def dl(offset=0, length=None):
+            data = self.blobs[name][0]
+            return types.SimpleNamespace(readall=lambda: data[offset:offset + length])
         return types.SimpleNamespace(upload_blob=lambda data, overwrite=False, etag=None, match_condition=None:
-                                     self.upload_blob(name, data, overwrite, etag, match_condition))
+                                     self.upload_blob(name, data, overwrite, etag, match_condition),
+                                     get_blob_properties=props, download_blob=dl)
 
     def delete_blob(self, name):
         self.blobs.pop(name, None)
@@ -135,4 +144,35 @@ for t in range(20):
     fa.record_stats(60, 500 + t, None)
 assert len(fa.stats_for(60)[0]) == 10                        # keeps only the last 10
 print("ok estimates learn from real songs")
+# 7. audio format: validated, defaults to mp3, served with the right type and byte ranges
+assert fa.parse_request({**body, "format": "wav"})["format"] == "wav" and fa.parse_request(body)["format"] == "mp3"
+try:
+    fa.parse_request({**body, "format": "ogg"})
+    raise SystemExit("ogg should be rejected")
+except fa.ApiError as e:
+    assert e.status == 400
+
+
+def audio(song_id, rng=None):
+    req = func.HttpRequest("GET", f"/api/songs/{song_id}/audio", body=b"", route_params={"song_id": song_id}, headers={"Range": rng} if rng else {})
+    res = fa.song_audio._function.get_user_function()(req)
+    return res.status_code, res.mimetype, res.get_body()
+
+
+st, wsong = post({**body, "request_id": "e" * 32, "format": "wav"})
+assert st == 202 and json.loads(store.download_blob(f"web/{wsong['id']}/meta.json").readall())["format"] == "wav"
+store.upload_blob(f"web/{wsong['id']}/song.wav", bytes(range(100)), overwrite=True)
+st, mime, data = audio(wsong["id"])
+assert (st, mime, len(data)) == (200, "audio/wav", 100), (st, mime, len(data))
+st, mime, data = audio(wsong["id"], "bytes=10-19")
+assert (st, len(data), data[0]) == (206, 10, 10)
+st, mime, data = audio(wsong["id"], "bytes=-5")
+assert (st, list(data)) == (206, [95, 96, 97, 98, 99])
+store.upload_blob(f"web/{a['id']}/song.mp3", b"x" * 50, overwrite=True)
+assert audio(a["id"])[:2] == (200, "audio/mpeg")
+assert fa.parse_request({**body, "format": "flac"})["format"] == "flac"
+st, fsong = post({**body, "request_id": "f" * 32, "format": "flac"})
+store.upload_blob(f"web/{fsong['id']}/song.flac", b"fLaC" + bytes(10), overwrite=True)
+assert audio(fsong["id"])[:2] == (200, "audio/flac")
+print("ok wav/flac/mp3 format, content type, byte ranges")
 print("ALL OK")

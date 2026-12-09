@@ -44,7 +44,8 @@ MOODS = {"gentle": "gentle, soft, calm", "uplifting": "uplifting, bright, hopefu
          "energetic": "energetic, driving", "dreamy": "dreamy, airy", "romantic": "romantic, warm", "epic": "epic, powerful"}
 VOCALS = {"male": "male vocal", "female": "female vocal", "instrumental": None}
 LANGS = {"en", "zh", "ja", "ko", "es"}
-DURATIONS = (60, 120, 180, 240)      # each minute costs 1 point of the invite code's daily allowance
+DURATIONS = (60, 120, 180, 240)
+FORMATS = {"mp3": "audio/mpeg", "wav": "audio/wav", "flac": "audio/flac"}     # mp3 = lossy 192 kbps (small); wav / flac = lossless 16-bit (wav about 10x larger than mp3, flac about 5x)      # each minute costs 1 point of the invite code's daily allowance
 MAX_LYRICS_CHARS = 4000
 TAG_LINE = briefmod.TAG_LINE
 
@@ -222,6 +223,9 @@ def parse_request(body):
     except (TypeError, ValueError):
         raise ApiError(400, "Invalid duration.")
     bpm = body.get("bpm")
+    fmt = body.get("format") or "mp3"
+    if fmt not in FORMATS:
+        raise ApiError(400, "Invalid audio format.")
     if genre not in GENRES or vocal not in VOCALS or lang not in LANGS or duration not in DURATIONS:
         raise ApiError(400, "Invalid style option.")
     if not isinstance(moods, list) or len(moods) > 3 or any(m not in MOODS for m in moods):
@@ -251,7 +255,7 @@ def parse_request(body):
             raise ApiError(400, f"Too many lines ({lines}) for a {duration}-second song. Choose a longer length or shorten the lyrics "
                                 f"(about {max(4, duration // 8)} lines fit well).")
     tags = [GENRES[genre]] + [MOODS[m] for m in moods] + ([VOCALS[vocal]] if VOCALS[vocal] else [])
-    return dict(code=code, idea=idea, lyrics=lyrics, auto_tags=auto_tags, cost=duration // 60, tags=tags, lang=lang, duration=duration, bpm=bpm, instrumental=vocal == "instrumental")
+    return dict(code=code, idea=idea, lyrics=lyrics, auto_tags=auto_tags, cost=duration // 60, tags=tags, lang=lang, duration=duration, bpm=bpm, format=fmt, instrumental=vocal == "instrumental")
 
 
 def sung_lines(lyrics):
@@ -274,7 +278,9 @@ def start_job(job, song_id, req, brief):
     bpm = req["bpm"] or brief.get("bpm")
     values = {"PROMPT": b64(brief["caption"]), "LYRICS": b64(brief["lyrics"]), "DURATION_SEC": req["duration"],
               "V15_SEEDS": random.randint(1, 2**31 - 1), "V15_VARIANTS": "sft_lm", "V15_LANG": req["lang"],
-              "V15_INSTRUMENTAL": "1" if req["instrumental"] else "0", "V15_PARTS": "0", "V15_WAV": "0", "OUT_PREFIX": f"web/{song_id}"}
+              "V15_INSTRUMENTAL": "1" if req["instrumental"] else "0", "V15_PARTS": "0",
+              "V15_WAV": "1" if req["format"] == "wav" else "0", "V15_FLAC": "1" if req["format"] == "flac" else "0",
+              "V15_MP3": "1" if req["format"] == "mp3" else "0", "OUT_PREFIX": f"web/{song_id}"}
     if bpm:
         values["BPM"] = bpm
     env = keep + [{"name": k, "value": str(v)} for k, v in values.items()]
@@ -329,7 +335,7 @@ def create_song(req: func.HttpRequest) -> func.HttpResponse:
             if running_executions(job) >= int(cfg("MAX_CONCURRENT", "1")):
                 raise ApiError(429, "The GPU is busy with another song. Please try again in about 15 minutes.")
             meta = {"id": song_id, "state": "starting", "created": time.time(), "attempt": time.time(), "cost": r["cost"],
-                    "quota": quota_blob(r["code"]), "duration": r["duration"], "idea": r["idea"], "own_lyrics": bool(r["lyrics"])}
+                    "quota": quota_blob(r["code"]), "duration": r["duration"], "format": r["format"], "idea": r["idea"], "own_lyrics": bool(r["lyrics"])}
             try:
                 container().upload_blob(meta_name, json.dumps(meta, ensure_ascii=False).encode("utf-8"), overwrite=False)
             except ResourceExistsError:
@@ -438,7 +444,7 @@ def song_status(req: func.HttpRequest) -> func.HttpResponse:
         if not meta:
             raise ApiError(404, "Unknown song.")
         out = {"id": song_id, "title": meta.get("title", ""), "lyrics": meta.get("lyrics", ""), "caption": meta.get("caption", ""),
-               "bpm": meta.get("bpm"), "elapsed": int(time.time() - meta["created"])}
+               "bpm": meta.get("bpm"), "format": meta.get("format", "mp3"), "elapsed": int(time.time() - meta["created"])}
         done = get_json(f"web/{song_id}/status.json")
         duration = meta.get("duration") or 60
         out["expected"], out["gen_expected"], _ = expected_for(duration)
@@ -483,22 +489,31 @@ def song_audio(req: func.HttpRequest) -> func.HttpResponse:
     song_id = req.route_params.get("song_id")
     if not valid_id(song_id):
         return reply({"error": "Unknown song."}, 404)
+    fmt = (get_json(f"web/{song_id}/meta.json") or {}).get("format", "mp3")
+    if fmt not in FORMATS:
+        fmt = "mp3"
+    blob = container().get_blob_client(f"web/{song_id}/song.{fmt}")
     try:
-        data = container().download_blob(f"web/{song_id}/song.mp3").readall()
+        size = blob.get_blob_properties().size
     except ResourceNotFoundError:
         return reply({"error": "Not ready."}, 404)
     except Exception:
         logging.exception("song_audio failed")
         return reply({"error": "Something went wrong."}, 500)
     headers = {"Accept-Ranges": "bytes", "Cache-Control": "private, max-age=3600",
-               "Content-Disposition": f'inline; filename="song-{song_id[:8]}.mp3"'}
+               "Content-Disposition": f'inline; filename="song-{song_id[:8]}.{fmt}"'}
+    start, end, status = 0, size - 1, 200
     m = re.fullmatch(r"bytes=(\d*)-(\d*)", req.headers.get("Range", ""))
     if m and (m.group(1) or m.group(2)):
-        size = len(data)
         start = int(m.group(1)) if m.group(1) else max(0, size - int(m.group(2)))
         end = min(int(m.group(2)), size - 1) if m.group(1) and m.group(2) else size - 1
         if start >= size or start > end:
             return func.HttpResponse(status_code=416, headers={"Content-Range": f"bytes */{size}"})
         headers["Content-Range"] = f"bytes {start}-{end}/{size}"
-        return func.HttpResponse(data[start:end + 1], status_code=206, mimetype="audio/mpeg", headers=headers)
-    return func.HttpResponse(data, mimetype="audio/mpeg", headers=headers)
+        status = 206
+    try:
+        data = blob.download_blob(offset=start, length=end - start + 1).readall()    # only the requested bytes (a 4-minute WAV is 46 MB)
+    except Exception:
+        logging.exception("song_audio read failed")
+        return reply({"error": "Something went wrong."}, 500)
+    return func.HttpResponse(data, status_code=status, mimetype=FORMATS[fmt], headers=headers)

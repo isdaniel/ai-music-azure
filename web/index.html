@@ -91,6 +91,16 @@
     </div>
 
     <label class="field">
+      <span>音檔格式</span>
+      <select id="format">
+        <option value="mp3">MP3（有損，192 kbps，檔案小，一般聆聽足夠）</option>
+        <option value="flac">FLAC（無損，壓縮過：4 分鐘約 25–30 MB）</option>
+        <option value="wav">WAV（無損，未壓縮：4 分鐘約 46 MB）</option>
+      </select>
+      <small>要再剪輯或後製時選 FLAC 或 WAV（音質相同，FLAC 較小）。兩種格式點數相同。</small>
+    </label>
+
+    <label class="field">
       <span>速度 BPM：<b id="bpmText">自動</b></span>
       <input id="bpm" type="range" min="40" max="200" value="40" step="5">
       <small>拉到最左 = 自動（由 AI 依情緒決定）。慢歌約 60–80，快歌約 120–160。</small>

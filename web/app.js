@@ -88,7 +88,7 @@ $("form").addEventListener("submit", async (e) => {
   const body = {
     request_id: crypto.randomUUID().replaceAll("-", ""),      // same id on every retry of this click => the server never starts or charges twice
     code: $("code").value.trim(), idea: $("idea").value.trim(), genre: checked("#genres")[0], moods: checked("#moods"),
-    vocal: checked("#vocals")[0], language: $("language").value, duration: Number($("duration").value),
+    vocal: checked("#vocals")[0], language: $("language").value, format: $("format").value, duration: Number($("duration").value),
     ...(mode() === "own" ? { lyrics: $("ownLyrics").value, auto_tags: $("autoTags").checked, rights: $("rights").checked } : {}),
     bpm: $("bpm").value === "40" ? null : Number($("bpm").value),
   };
@@ -156,7 +156,7 @@ function finish(s, error) {
   const src = api(`/api/songs/${s.id}/audio`);
   $("player").src = src;
   $("download").href = src;
-  $("download").setAttribute("download", `${s.title || "song"}.mp3`);
+  $("download").setAttribute("download", `${s.title || "song"}.${["wav", "flac"].includes(s.format) ? s.format : "mp3"}`);
   $("lyrics").textContent = s.lyrics;
   $("caption").textContent = s.caption;
   show("result", true);

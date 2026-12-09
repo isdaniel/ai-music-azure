@@ -50,7 +50,8 @@ LANG = os.getenv("V15_LANG") or "en"
 INSTRUMENTAL = os.getenv("V15_INSTRUMENTAL", "0") == "1"
 MAKE_MP3 = os.getenv("V15_MP3", "1") == "1"
 MAKE_PARTS = os.getenv("V15_PARTS", "1") == "1"
-MAKE_WAV = os.getenv("V15_WAV", "1") == "1" or not MAKE_MP3
+MAKE_FLAC = os.getenv("V15_FLAC", "0") == "1"
+MAKE_WAV = os.getenv("V15_WAV", "1") == "1" or not (MAKE_MP3 or MAKE_FLAC)
 LM_MODEL = os.getenv("V15_LM_MODEL", "acestep-5Hz-lm-1.7B")
 LM_BACKEND = os.getenv("V15_LM_BACKEND", "pt")
 QUANT = os.getenv("V15_QUANT") or None
@@ -103,6 +104,17 @@ def pcm_to_mp3(pcm, sr, kbps=192):
         input=pcm.tobytes(), capture_output=True, timeout=900)
     if p.returncode != 0 or not p.stdout:
         raise RuntimeError("ffmpeg mp3 encode failed: " + p.stderr.decode("utf-8", "replace")[:400])
+    return p.stdout
+
+
+def pcm_to_flac(pcm, sr):
+    """Lossless like WAV but roughly half the size (ffmpeg's native flac encoder)."""
+    p = subprocess.run(
+        ["ffmpeg", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", str(pcm.shape[1]), "-i", "pipe:0",
+         "-codec:a", "flac", "-f", "flac", "pipe:1"],
+        input=pcm.tobytes(), capture_output=True, timeout=900)
+    if p.returncode != 0 or not p.stdout:
+        raise RuntimeError("ffmpeg flac encode failed: " + p.stderr.decode("utf-8", "replace")[:400])
     return p.stdout
 
 
@@ -272,10 +284,18 @@ def main():
                 item = {"tag": tag, "variant": label, "seed": seed, "seconds": round(seconds, 1), "sr": sr, "wav": base + ".wav",
                         "mp3": None, "parts": []}
                 if MAKE_WAV:
-                    upload(item["wav"], pcm_to_wav(pcm, sr))
-                    log(f"uploaded {item['wav']}")
+                    wav = pcm_to_wav(pcm, sr)
+                    if OUT_PREFIX:                              # web mode: one lossless file for the customer, no dated copy
+                        item["wav"] = f"{OUT_PREFIX}/song.wav"
+                    upload(item["wav"], wav)
+                    log(f"uploaded {item['wav']} {len(wav)} bytes")
                 else:
                     item["wav"] = None
+                if MAKE_FLAC:
+                    flac = pcm_to_flac(pcm, sr)                 # no try/except: if the customer asked for FLAC, a failure must fail the job
+                    item["flac"] = f"{OUT_PREFIX}/song.flac" if OUT_PREFIX else base + ".flac"
+                    upload(item["flac"], flac)
+                    log(f"uploaded {item['flac']} {len(flac)} bytes")
                 if MAKE_MP3:
                     try:
                         mp3 = pcm_to_mp3(pcm, sr)
@@ -307,7 +327,7 @@ def main():
     log("SUMMARY " + json.dumps([r["tag"] for r in results]))
     if OUT_PREFIX:
         FINISHED.set()
-        ok = bool(results and results[0].get("mp3"))
+        ok = bool(results and (results[0].get("mp3") or results[0].get("wav") or results[0].get("flac")))   # whichever format the customer asked for
         upload(f"{OUT_PREFIX}/status.json", json.dumps(
             {"state": "done" if ok else "failed", "seconds": results[0]["seconds"] if results else None,
              "bpm": results[0].get("bpm") if results else None, "gen_seconds": results[0].get("gen_seconds") if results else None}))
