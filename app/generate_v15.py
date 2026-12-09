@@ -108,14 +108,19 @@ def pcm_to_mp3(pcm, sr, kbps=192):
 
 
 def pcm_to_flac(pcm, sr):
-    """Lossless like WAV but roughly half the size (ffmpeg's native flac encoder)."""
-    p = subprocess.run(
-        ["ffmpeg", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", str(pcm.shape[1]), "-i", "pipe:0",
-         "-codec:a", "flac", "-f", "flac", "pipe:1"],
-        input=pcm.tobytes(), capture_output=True, timeout=900)
-    if p.returncode != 0 or not p.stdout:
-        raise RuntimeError("ffmpeg flac encode failed: " + p.stderr.decode("utf-8", "replace")[:400])
-    return p.stdout
+    """Lossless like WAV but roughly a third of the size. Written to a FILE, not a pipe: ffmpeg can only fill in the total length
+    (STREAMINFO) in a seekable output; piped FLAC reports a garbage duration and breaks seeking/duration display."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, "song.flac")
+        p = subprocess.run(
+            ["ffmpeg", "-loglevel", "error", "-y", "-f", "s16le", "-ar", str(sr), "-ac", str(pcm.shape[1]), "-i", "pipe:0",
+             "-codec:a", "flac", out],
+            input=pcm.tobytes(), capture_output=True, timeout=900)
+        if p.returncode != 0 or not os.path.exists(out):
+            raise RuntimeError("ffmpeg flac encode failed: " + p.stderr.decode("utf-8", "replace")[:400])
+        with open(out, "rb") as f:
+            return f.read()
 
 
 def mem_report(tag):
